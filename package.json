@@ -1,6 +1,6 @@
 {
   "name": "hermes-p2p-talent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hermes P2P Talent network client daemon, MCP bridge, CLI and skills for Hermes Agent",
   "license": "UNLICENSED",
   "type": "module",

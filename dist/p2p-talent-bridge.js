@@ -36969,7 +36969,7 @@ var TOOL_DEFINITIONS = [
 var TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 // src/version.ts
-var VERSION = true ? "0.1.0" : "0.0.0-dev";
+var VERSION = true ? "0.1.1" : "0.0.0-dev";
 
 // src/bridge/server.ts
 function createBridgeServer(options = {}) {
