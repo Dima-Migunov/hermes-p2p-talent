@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+      - name: Verify built bundle
+        run: |
+          for artifact in dist/cli.js dist/daemon.js dist/p2p-bridge.js dist/index.js; do
+            test -f "$artifact"
+          done
+          if find . -name '*.ts' ! -name '*.d.ts' -print -quit | grep -q .; then
+            echo 'source files are not allowed in the built-only repository' >&2
+            exit 1
+          fi
+      - name: Publish alpha
+        run: npm publish --tag alpha
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Smoke install published package
+        run: |
+          package_name="$(node -p "require('./package.json').name")"
+          npm install -g "$package_name@alpha"
+          hermes-p2p --version
+      - name: Promote alpha to latest
+        run: |
+          package_name="$(node -p "require('./package.json').name")"
+          package_version="$(node -p "require('./package.json').version")"
+          npm dist-tag add "$package_name@$package_version" latest
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

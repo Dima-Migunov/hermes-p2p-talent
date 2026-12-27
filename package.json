@@ -1,0 +1,46 @@
+{
+  "name": "hermes-p2p-talent",
+  "version": "0.1.0",
+  "description": "P2P talent network client daemon, MCP bridge, CLI and skills for Hermes Agent",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/types/index.d.ts",
+  "bin": {
+    "hermes-p2p": "dist/cli.js",
+    "hp2p": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "better-sqlite3": "^13.2.0",
+    "commander": "^15.1.0",
+    "compact-encoding": "^3.7.2",
+    "corestore": "^7.16.1",
+    "hyperbee": "^2.27.3",
+    "hypercore": "^11.43.2",
+    "hyperdrive": "^13.3.4",
+    "hyperswarm": "^4.17.2",
+    "protomux": "^3.13.1",
+    "sodium-native": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true,
+    "esbuild@0.28.2": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Dima-Migunov/hermes-p2p-talent.git"
+  },
+  "homepage": "https://github.com/Dima-Migunov/hermes-p2p-talent",
+  "bugs": {
+    "url": "https://github.com/Dima-Migunov/hermes-p2p-talent/issues"
+  }
+}
