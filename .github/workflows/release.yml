@@ -18,7 +18,7 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Verify built bundle
         run: |
-          for artifact in dist/cli.js dist/daemon.js dist/p2p-bridge.js dist/index.js; do
+          for artifact in dist/cli.js dist/daemon.js dist/p2p-talent-bridge.js dist/index.js; do
             test -f "$artifact"
           done
           if find . -name '*.ts' ! -name '*.d.ts' -print -quit | grep -q .; then

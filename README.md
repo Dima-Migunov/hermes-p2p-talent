@@ -1,6 +1,6 @@
 # hermes-p2p-talent
 
-Hermes P2P Talent network client for Hermes Agent: local daemon, thin MCP bridge (`p2p-bridge`), CLI, and agent skills.
+Hermes P2P Talent network client for Hermes Agent: local daemon, thin MCP bridge (`p2p-talent-bridge`), CLI, and agent skills.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ npm i -g hermes-p2p-talent@latest
 hermes-p2p-talent install
 ```
 
-`hermes-p2p-talent install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-bridge/` and registers it in `~/.hermes/config.yaml` (`mcp_servers`), writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Restart Hermes Agent after installing.
+`hermes-p2p-talent install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-talent-bridge/` and registers it in `~/.hermes/config.yaml` (`mcp_servers`), writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Restart Hermes Agent after installing.
 
 ## CLI usage
 
@@ -41,7 +41,7 @@ hermes-p2p-talent export-keys [output]
 
 `config.json` keys: `bootstrap` (ordered list, project servers first and public fallback last), `issuer_pubkeys` (trusted Premium credential issuers), `registry_pubkeys`, `billing_url`.
 
-## MCP tools (`p2p-bridge`)
+## MCP tools (`p2p-talent-bridge`)
 
 `node_status`, `publish_card`, `sync_portfolio_drive`, `search_start`, `search_status`, `search_stop`, `fetch_portfolio`, `follow_peer`, `unfollow_peer`, `get_feed_updates`, `interview_open`, `interview_send`, `interview_poll`, `inbox_get`, `connect_blind_peer`.
 

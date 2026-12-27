@@ -1,6 +1,6 @@
 export interface InstallOptions {
     home?: string;
-    /** Directory containing built daemon.js and p2p-bridge.js. */
+    /** Directory containing built daemon.js and p2p-talent-bridge.js. */
     distDir: string;
     startDaemon?: boolean;
     activateAutostart?: boolean;

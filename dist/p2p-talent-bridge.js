@@ -36974,7 +36974,7 @@ var VERSION = true ? "0.1.0" : "0.0.0-dev";
 // src/bridge/server.ts
 function createBridgeServer(options = {}) {
   const rpc = options.rpc ?? new RpcClient(options.socketPath ?? daemonSocketPath());
-  const server = new McpServer({ name: "p2p-bridge", version: VERSION });
+  const server = new McpServer({ name: "p2p-talent-bridge", version: VERSION });
   for (const tool of TOOL_DEFINITIONS) {
     server.registerTool(
       tool.name,
@@ -37009,7 +37009,7 @@ async function runBridge() {
 
 // src/bridge/main.ts
 runBridge().catch((error62) => {
-  process.stderr.write(`[hermes-p2p-talent] p2p-bridge failed: ${String(error62)}
+  process.stderr.write(`[hermes-p2p-talent] p2p-talent-bridge failed: ${String(error62)}
 `);
   process.exit(1);
 });
