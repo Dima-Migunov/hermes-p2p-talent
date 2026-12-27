@@ -12,6 +12,7 @@ export declare class Daemon {
     readonly version: string;
     identity: Identity;
     db: Db;
+    masterKey: Buffer;
     private rpc?;
     private started;
     private cardsCache;

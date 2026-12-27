@@ -1,5 +1,5 @@
 import Corestore from 'corestore';
-import type { Db } from './db/database';
+import { type Db } from './db/database';
 import type { FollowTransport } from './follow-transport';
 export interface SubscriptionRecord {
     pubkey: string;
@@ -9,6 +9,8 @@ export interface SubscriptionRecord {
 }
 export interface SubscriptionServiceOptions {
     db: Db;
+    /** Master key used to encrypt persisted peer drive encryption keys. */
+    masterKey: Buffer;
     /** Storage directory for the shared follows Corestore (when store is not injected). */
     followsDir?: string;
     /** Shared Corestore to use instead of opening followsDir. */
@@ -35,6 +37,7 @@ export declare class SubscriptionService {
     constructor(options: SubscriptionServiceOptions);
     followPeer(targetPubkey: string, targetDriveKey: string, encryptionKey?: string): Promise<SubscriptionRecord>;
     unfollowPeer(targetPubkey: string): Promise<boolean>;
+    private decodeSubscription;
     listSubscriptions(): SubscriptionRecord[];
     /** Force a sync of a followed author's posts/showcase and return synced file count. */
     syncNow(pubkey: string): Promise<number>;

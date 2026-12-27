@@ -12,7 +12,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "after-install.md"
   ],
   "engines": {
     "node": ">=26"

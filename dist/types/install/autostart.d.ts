@@ -12,6 +12,10 @@ export declare function installAutostart(home: string, daemonEntry: string, opti
     platform?: AutostartPlatform;
     activate?: boolean;
 }): Promise<AutostartInstallResult>;
+/** Starts the installed systemd user unit so the daemon stays supervised and logs to the journal. */
+export declare function startAutostartService(home: string, platform?: AutostartPlatform): boolean;
+/** True when a running daemon pid belongs to the systemd user unit. */
+export declare function isManagedByAutostart(pid: number): boolean;
 export declare function removeAutostart(home: string, options?: {
     platform?: AutostartPlatform;
 }): Promise<{

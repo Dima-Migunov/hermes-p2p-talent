@@ -6,10 +6,10 @@ const require = __createRequire(import.meta.url);
 var VERSION = true ? "0.1.0" : "0.0.0-dev";
 
 // src/daemon/daemon.ts
-import crypto7 from "node:crypto";
-import fs7 from "node:fs";
-import os6 from "node:os";
-import path7 from "node:path";
+import crypto8 from "node:crypto";
+import fs8 from "node:fs";
+import os7 from "node:os";
+import path8 from "node:path";
 import c from "compact-encoding";
 import Corestore4 from "corestore";
 import Hypercore2 from "hypercore";
@@ -537,11 +537,19 @@ import Corestore2 from "corestore";
 import Hyperdrive2 from "hyperdrive";
 
 // src/portfolio.ts
-import crypto3 from "node:crypto";
-import fs from "node:fs";
-import path2 from "node:path";
+import crypto4 from "node:crypto";
+import fs2 from "node:fs";
+import path3 from "node:path";
 import Corestore from "corestore";
 import Hyperdrive from "hyperdrive";
+
+// src/keystore.ts
+import { spawnSync } from "node:child_process";
+import crypto3 from "node:crypto";
+import fs from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+import sodium3 from "sodium-native";
 
 // src/paths.ts
 import os from "node:os";
@@ -569,36 +577,439 @@ function daemonSocketPath(home = os.homedir()) {
   return path.join(hermesDataDir(home), "daemon.sock");
 }
 
-// src/portfolio.ts
-function portfolioKeyFilePath(home) {
-  return path2.join(keysDir(home), "portfolio-drive.json");
-}
-function loadOrCreatePortfolioEncryptionKey(home) {
-  const file = portfolioKeyFilePath(home);
-  if (fs.existsSync(file)) {
-    let parsed;
-    try {
-      parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-      throw new Error(`invalid portfolio key file: ${file}`);
-    }
-    if (typeof parsed.encryptionKey !== "string" || !/^[0-9a-f]{64}$/i.test(parsed.encryptionKey)) {
-      throw new Error(`invalid portfolio encryption key in ${file}`);
-    }
-    return Buffer.from(parsed.encryptionKey, "hex");
-  }
-  fs.mkdirSync(keysDir(home), { recursive: true, mode: 448 });
-  const encryptionKey = crypto3.randomBytes(32);
-  fs.writeFileSync(
-    file,
-    `${JSON.stringify({ version: 1, encryptionKey: encryptionKey.toString("hex") }, null, 2)}
-`,
-    { mode: 384 }
-  );
+// src/keystore.ts
+var MASTER_KEY_BYTES = 32;
+var PASSPHRASE_ENV = "HERMES_P2P_PASSPHRASE";
+var DISABLE_AUTO_WRAPPER_ENV = "HERMES_P2P_DISABLE_AUTO_WRAPPER";
+var SYSTEMD_CREDENTIAL_NAME = "hermes-p2p-talent-master";
+var KEYSTORE_FILE = "keystore.json";
+var SYSTEM_WRAPPER_FILE = "master.cred";
+var PASSPHRASE_WRAPPER_FILE = "master.passphrase.json";
+var KeystoreLockedError = class extends Error {
+  code = "KEYSTORE_LOCKED";
+};
+var KeystoreAuthError = class extends Error {
+  code = "KEYSTORE_AUTH_FAILED";
+};
+function chmodSafe(target, mode) {
   try {
-    fs.chmodSync(file, 384);
+    fs.chmodSync(target, mode);
   } catch {
   }
+}
+function ensureKeysDir(home) {
+  const dir = keysDir(home);
+  fs.mkdirSync(dir, { recursive: true, mode: 448 });
+  chmodSafe(dir, 448);
+  return dir;
+}
+function writeFileAtomic(target, content) {
+  const dir = path2.dirname(target);
+  fs.mkdirSync(dir, { recursive: true, mode: 448 });
+  const tmp = path2.join(dir, `.${path2.basename(target)}.${process.pid}.${crypto3.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, { mode: 384 });
+    chmodSafe(tmp, 384);
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+    }
+    throw error;
+  }
+  chmodSafe(target, 384);
+}
+function randomMasterKey() {
+  const key = Buffer.alloc(MASTER_KEY_BYTES);
+  sodium3.randombytes_buf(key);
+  return key;
+}
+function sealWithMasterKey(key, plaintext, aad) {
+  const nonce = Buffer.alloc(sodium3.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+  sodium3.randombytes_buf(nonce);
+  const message = Buffer.from(plaintext);
+  const ciphertext = Buffer.alloc(message.length + sodium3.crypto_aead_xchacha20poly1305_ietf_ABYTES);
+  sodium3.crypto_aead_xchacha20poly1305_ietf_encrypt(
+    ciphertext,
+    message,
+    Buffer.from(aad, "utf8"),
+    null,
+    nonce,
+    key
+  );
+  return { nonce: nonce.toString("hex"), ciphertext: ciphertext.toString("hex") };
+}
+function openWithMasterKey(key, box, aad) {
+  try {
+    const nonce = Buffer.from(box.nonce, "hex");
+    const ciphertext = Buffer.from(box.ciphertext, "hex");
+    if (nonce.length !== sodium3.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES) throw new Error("bad nonce");
+    if (ciphertext.length < sodium3.crypto_aead_xchacha20poly1305_ietf_ABYTES) throw new Error("bad ciphertext");
+    const plaintext = Buffer.alloc(ciphertext.length - sodium3.crypto_aead_xchacha20poly1305_ietf_ABYTES);
+    sodium3.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      plaintext,
+      null,
+      ciphertext,
+      Buffer.from(aad, "utf8"),
+      nonce,
+      key
+    );
+    return plaintext;
+  } catch {
+    throw new KeystoreAuthError("keystore: authentication failed or data is corrupted");
+  }
+}
+function encryptString(key, plaintext, aad) {
+  const box = sealWithMasterKey(key, Buffer.from(plaintext, "utf8"), aad);
+  return `enc:v1:${box.nonce}:${box.ciphertext}`;
+}
+function decryptString(key, stored, aad) {
+  if (!stored.startsWith("enc:v1:")) return stored;
+  const match = /^enc:v1:([0-9a-f]{48}):([0-9a-f]+)$/i.exec(stored);
+  if (!match) throw new KeystoreAuthError("keystore: malformed encrypted value");
+  return openWithMasterKey(key, { nonce: match[1], ciphertext: match[2] }, aad).toString("utf8");
+}
+function isEncryptedString(value) {
+  return value.startsWith("enc:v1:");
+}
+function derivePassphraseKey(passphrase, salt, opslimit, memlimit) {
+  const key = Buffer.alloc(32);
+  sodium3.crypto_pwhash(
+    key,
+    Buffer.from(passphrase, "utf8"),
+    salt,
+    opslimit,
+    memlimit,
+    sodium3.crypto_pwhash_ALG_ARGON2ID13
+  );
+  return key;
+}
+function sealWithPassphrase(passphrase, plaintext, aad) {
+  if (passphrase.length === 0) throw new Error("passphrase must not be empty");
+  const salt = Buffer.alloc(sodium3.crypto_pwhash_SALTBYTES);
+  sodium3.randombytes_buf(salt);
+  const testMode = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+  const opslimit = testMode ? sodium3.crypto_pwhash_OPSLIMIT_MIN : sodium3.crypto_pwhash_OPSLIMIT_INTERACTIVE;
+  const memlimit = testMode ? sodium3.crypto_pwhash_MEMLIMIT_MIN : sodium3.crypto_pwhash_MEMLIMIT_INTERACTIVE;
+  const key = derivePassphraseKey(passphrase, salt, opslimit, memlimit);
+  const box = sealWithMasterKey(key, plaintext, aad);
+  key.fill(0);
+  return {
+    kdf: "argon2id",
+    salt: salt.toString("hex"),
+    opslimit,
+    memlimit,
+    ...box
+  };
+}
+function openWithPassphrase(passphrase, box, aad) {
+  if (box.kdf !== "argon2id") throw new KeystoreAuthError("unsupported key derivation function");
+  const salt = Buffer.from(box.salt, "hex");
+  if (salt.length !== sodium3.crypto_pwhash_SALTBYTES) throw new KeystoreAuthError("invalid salt");
+  const key = derivePassphraseKey(passphrase, salt, box.opslimit, box.memlimit);
+  try {
+    return openWithMasterKey(key, box, aad);
+  } catch {
+    throw new KeystoreAuthError("keystore: invalid passphrase or corrupted data");
+  } finally {
+    key.fill(0);
+  }
+}
+function keystorePath(home) {
+  return path2.join(keysDir(home), KEYSTORE_FILE);
+}
+function readKeystore(home) {
+  const file = keystorePath(home);
+  if (!fs.existsSync(file)) return { version: 2, entries: {} };
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (parsed.version !== 2 || typeof parsed.entries !== "object" || parsed.entries === null) {
+    throw new Error(`invalid keystore file: ${file}`);
+  }
+  return parsed;
+}
+function writeKeystore(home, keystore) {
+  ensureKeysDir(home);
+  writeFileAtomic(keystorePath(home), `${JSON.stringify(keystore, null, 2)}
+`);
+}
+function readKeystoreEntry(home, name, masterKey) {
+  const store = readKeystore(home);
+  const box = store.entries[name];
+  if (!box) return null;
+  return openWithMasterKey(masterKey, box, `keystore:${name}`);
+}
+function writeKeystoreEntry(home, name, plaintext, masterKey) {
+  const store = readKeystore(home);
+  store.entries[name] = sealWithMasterKey(masterKey, plaintext, `keystore:${name}`);
+  writeKeystore(home, store);
+}
+function systemWrapperPath(home) {
+  return path2.join(keysDir(home), SYSTEM_WRAPPER_FILE);
+}
+function passphraseWrapperPath(home) {
+  return path2.join(keysDir(home), PASSPHRASE_WRAPPER_FILE);
+}
+function autoWrappersDisabled() {
+  return process.env[DISABLE_AUTO_WRAPPER_ENV] === "1";
+}
+function parseMasterKeyHex(raw) {
+  const value = raw.trim();
+  if (!/^[0-9a-f]{64}$/i.test(value)) return null;
+  return Buffer.from(value, "hex");
+}
+function storeSystemdWrapper(home, key) {
+  if (process.platform === "win32" || process.platform === "darwin") return false;
+  ensureKeysDir(home);
+  const target = systemWrapperPath(home);
+  const tmp = `${target}.${process.pid}.${crypto3.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    const result = spawnSync(
+      "systemd-creds",
+      ["encrypt", "--user", `--name=${SYSTEMD_CREDENTIAL_NAME}`, "-", tmp],
+      { input: key.toString("hex"), timeout: 5e3 }
+    );
+    if (result.status !== 0 || !fs.existsSync(tmp)) throw new Error("systemd-creds encrypt failed");
+    chmodSafe(tmp, 384);
+    fs.renameSync(tmp, target);
+    chmodSafe(target, 384);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+    }
+    return false;
+  }
+}
+function loadSystemdWrapper(home) {
+  const file = systemWrapperPath(home);
+  if (process.platform === "win32" || !fs.existsSync(file)) return null;
+  try {
+    const result = spawnSync(
+      "systemd-creds",
+      ["decrypt", "--user", `--name=${SYSTEMD_CREDENTIAL_NAME}`, file, "-"],
+      { encoding: "utf8", timeout: 5e3 }
+    );
+    if (result.status !== 0) return null;
+    return parseMasterKeyHex(result.stdout ?? "");
+  } catch {
+    return null;
+  }
+}
+function keyringAccount(home) {
+  const hash = crypto3.createHash("sha256").update(path2.resolve(home)).digest("hex").slice(0, 12);
+  return `master-${hash}`;
+}
+function storeKeyringWrapper(home, key) {
+  const account = keyringAccount(home);
+  try {
+    if (process.platform === "darwin") {
+      return spawnSync(
+        "security",
+        ["add-generic-password", "-U", "-s", "hermes-p2p-talent", "-a", account, "-w", key.toString("hex")],
+        { timeout: 5e3, stdio: "ignore" }
+      ).status === 0;
+    }
+    if (process.platform === "linux") {
+      return spawnSync(
+        "secret-tool",
+        ["store", "--label=hermes-p2p-talent master key", "service", "hermes-p2p-talent", "account", account],
+        { input: key.toString("hex"), timeout: 5e3, stdio: ["pipe", "ignore", "ignore"] }
+      ).status === 0;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+function loadKeyringWrapper(home) {
+  const account = keyringAccount(home);
+  try {
+    if (process.platform === "darwin") {
+      const result = spawnSync(
+        "security",
+        ["find-generic-password", "-s", "hermes-p2p-talent", "-a", account, "-w"],
+        { encoding: "utf8", timeout: 5e3 }
+      );
+      return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
+    }
+    if (process.platform === "linux") {
+      const result = spawnSync(
+        "secret-tool",
+        ["lookup", "service", "hermes-p2p-talent", "account", account],
+        { encoding: "utf8", timeout: 5e3 }
+      );
+      return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function storePassphraseWrapper(home, key, passphrase) {
+  ensureKeysDir(home);
+  const box = sealWithPassphrase(passphrase, key, "hermes-p2p-talent:master-key");
+  writeFileAtomic(
+    passphraseWrapperPath(home),
+    `${JSON.stringify({ version: 1, ...box }, null, 2)}
+`
+  );
+}
+function loadPassphraseWrapper(home, passphrase) {
+  const file = passphraseWrapperPath(home);
+  if (!fs.existsSync(file)) throw new KeystoreLockedError("keystore passphrase wrapper not found");
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new KeystoreAuthError("keystore: invalid passphrase wrapper");
+  }
+  const key = openWithPassphrase(passphrase, parsed, "hermes-p2p-talent:master-key");
+  if (key.length !== MASTER_KEY_BYTES) throw new KeystoreAuthError("keystore: invalid master key");
+  return key;
+}
+function runtimeBaseDir() {
+  if (process.env.XDG_RUNTIME_DIR) {
+    return path2.join(process.env.XDG_RUNTIME_DIR, "hermes-p2p-talent");
+  }
+  let uid = "user";
+  try {
+    uid = String(os2.userInfo().uid);
+  } catch {
+  }
+  return path2.join(os2.tmpdir(), `hermes-p2p-talent-${uid}`);
+}
+function runtimeMasterKeyPath(home) {
+  const hash = crypto3.createHash("sha256").update(path2.resolve(home)).digest("hex").slice(0, 16);
+  return path2.join(runtimeBaseDir(), `master-${hash}.key`);
+}
+function writeRuntimeMasterKey(home, key) {
+  const target = runtimeMasterKeyPath(home);
+  fs.mkdirSync(path2.dirname(target), { recursive: true, mode: 448 });
+  writeFileAtomic(target, `${key.toString("hex")}
+`);
+}
+function readRuntimeMasterKey(home) {
+  const file = runtimeMasterKeyPath(home);
+  try {
+    return parseMasterKeyHex(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function tryStoreAutoWrapper(home, key) {
+  if (storeSystemdWrapper(home, key)) return "systemd-creds";
+  if (storeKeyringWrapper(home, key)) return "keyring";
+  return null;
+}
+function tryLoadAutoWrapper(home) {
+  const system = loadSystemdWrapper(home);
+  if (system) return { key: system, via: "systemd-creds" };
+  const keyring = loadKeyringWrapper(home);
+  if (keyring) return { key: keyring, via: "keyring" };
+  return null;
+}
+function resolveMasterKeyInfo(home, options = {}) {
+  if (!options.ignoreRuntime) {
+    const cached = readRuntimeMasterKey(home);
+    if (cached) return { key: cached, via: "runtime" };
+  }
+  const auto = autoWrappersDisabled() ? null : tryLoadAutoWrapper(home);
+  if (auto) {
+    if (!options.skipRuntimeCache) writeRuntimeMasterKey(home, auto.key);
+    return { key: auto.key, via: auto.via };
+  }
+  const passphrase = options.passphrase ?? process.env[PASSPHRASE_ENV];
+  if (fs.existsSync(passphraseWrapperPath(home))) {
+    if (!passphrase) {
+      throw new KeystoreLockedError(
+        'keystore is locked: run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+      );
+    }
+    const key = loadPassphraseWrapper(home, passphrase);
+    if (!options.skipRuntimeCache) writeRuntimeMasterKey(home, key);
+    if (!autoWrappersDisabled()) tryStoreAutoWrapper(home, key);
+    return { key, via: "passphrase" };
+  }
+  if (!options.create) {
+    throw new KeystoreLockedError(
+      'keystore is not initialized: run "hermes-p2p-talent install" or "hermes-p2p-talent unlock"'
+    );
+  }
+  if (!autoWrappersDisabled()) {
+    const key = randomMasterKey();
+    const via = tryStoreAutoWrapper(home, key);
+    if (via) {
+      if (passphrase) storePassphraseWrapper(home, key, passphrase);
+      if (!options.skipRuntimeCache) writeRuntimeMasterKey(home, key);
+      return { key, via: "created" };
+    }
+  }
+  if (passphrase) {
+    const key = randomMasterKey();
+    storePassphraseWrapper(home, key, passphrase);
+    if (!options.skipRuntimeCache) writeRuntimeMasterKey(home, key);
+    return { key, via: "created" };
+  }
+  throw new KeystoreLockedError(
+    'no OS keyring or systemd-creds available; run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+  );
+}
+function resolveMasterKey(home, options = {}) {
+  return resolveMasterKeyInfo(home, options).key;
+}
+
+// src/portfolio.ts
+function portfolioKeyFilePath(home) {
+  return path3.join(keysDir(home), "portfolio-drive.json");
+}
+function parsePortfolioEncryptionKey(raw, source) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`invalid portfolio key file: ${source}`);
+  }
+  if (typeof parsed.encryptionKey !== "string" || !/^[0-9a-f]{64}$/i.test(parsed.encryptionKey)) {
+    throw new Error(`invalid portfolio encryption key in ${source}`);
+  }
+  return Buffer.from(parsed.encryptionKey, "hex");
+}
+function loadOrCreatePortfolioEncryptionKey(home) {
+  fs2.mkdirSync(keysDir(home), { recursive: true, mode: 448 });
+  const masterKey = resolveMasterKey(home, { create: true });
+  const stored = readKeystoreEntry(home, "portfolioDrive", masterKey);
+  if (stored) {
+    return parsePortfolioEncryptionKey(stored.toString("utf8"), "keystore");
+  }
+  const legacyFile = portfolioKeyFilePath(home);
+  if (fs2.existsSync(legacyFile)) {
+    const encryptionKey2 = parsePortfolioEncryptionKey(fs2.readFileSync(legacyFile, "utf8"), legacyFile);
+    writeKeystoreEntry(
+      home,
+      "portfolioDrive",
+      Buffer.from(
+        `${JSON.stringify({ version: 1, encryptionKey: encryptionKey2.toString("hex") }, null, 2)}
+`,
+        "utf8"
+      ),
+      masterKey
+    );
+    fs2.rmSync(legacyFile, { force: true });
+    return encryptionKey2;
+  }
+  const encryptionKey = crypto4.randomBytes(32);
+  writeKeystoreEntry(
+    home,
+    "portfolioDrive",
+    Buffer.from(
+      `${JSON.stringify({ version: 1, encryptionKey: encryptionKey.toString("hex") }, null, 2)}
+`,
+      "utf8"
+    ),
+    masterKey
+  );
   return encryptionKey;
 }
 function normalizePortfolioPath(input) {
@@ -671,11 +1082,11 @@ async function syncPortfolioDrive(handle, files, now = Date.now) {
 
 // src/remote-drive.ts
 var PLAIN_TEXT_EXTENSIONS = /\.(md|json|txt|ya?ml|csv)$/i;
-function encodeFetchedFile(path8, data) {
-  if (PLAIN_TEXT_EXTENSIONS.test(path8)) {
-    return { path: path8, content: data.toString("utf8"), encoding: "utf8" };
+function encodeFetchedFile(path9, data) {
+  if (PLAIN_TEXT_EXTENSIONS.test(path9)) {
+    return { path: path9, content: data.toString("utf8"), encoding: "utf8" };
   }
-  return { path: path8, content: data.toString("base64"), encoding: "base64" };
+  return { path: path9, content: data.toString("base64"), encoding: "base64" };
 }
 function withTimeout(promise, timeoutMs, message) {
   let timer;
@@ -739,7 +1150,7 @@ import { z as z3 } from "zod";
 import { z as z2 } from "zod";
 
 // src/topics.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 var NETWORK_PREFIX = "hermes-net-v1";
 function normalizeTag(tag) {
   const normalized = tag.trim().toLowerCase();
@@ -759,7 +1170,7 @@ function normalizeTags(tags) {
   return normalized;
 }
 function skillTopic(tag) {
-  return crypto4.createHash("sha256").update(`${NETWORK_PREFIX}:skill:${normalizeTag(tag)}`, "utf8").digest();
+  return crypto5.createHash("sha256").update(`${NETWORK_PREFIX}:skill:${normalizeTag(tag)}`, "utf8").digest();
 }
 
 // src/credential.ts
@@ -943,6 +1354,158 @@ function verifyCard(raw, options = {}) {
   return { valid: true, card };
 }
 
+// src/db/database.ts
+import Database from "better-sqlite3";
+import fs3 from "node:fs";
+import path4 from "node:path";
+var MIGRATIONS = [
+  {
+    version: 1,
+    sql: `
+      CREATE TABLE cards (
+        pubkey TEXT PRIMARY KEY,
+        card_json TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verified_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        stale INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE searches (
+        id TEXT PRIMARY KEY,
+        skills_json TEXT NOT NULL,
+        entity_type TEXT,
+        include_demo INTEGER NOT NULL DEFAULT 0,
+        topics_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        stopped_at INTEGER
+      );
+
+      CREATE TABLE search_candidates (
+        search_id TEXT NOT NULL,
+        pubkey TEXT NOT NULL,
+        matched INTEGER NOT NULL DEFAULT 1,
+        score REAL NOT NULL DEFAULT 0,
+        first_seen_at INTEGER NOT NULL,
+        reported INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (search_id, pubkey)
+      );
+
+      CREATE TABLE subscriptions (
+        pubkey TEXT PRIMARY KEY,
+        drive_key TEXT NOT NULL,
+        encryption_key TEXT,
+        followed_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE feed_items (
+        pubkey TEXT NOT NULL,
+        path TEXT NOT NULL,
+        published_at INTEGER NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (pubkey, path)
+      );
+
+      CREATE TABLE inbox (
+        id TEXT PRIMARY KEY,
+        from_pubkey TEXT NOT NULL,
+        type TEXT NOT NULL,
+        ts INTEGER NOT NULL,
+        nonce TEXT NOT NULL,
+        body TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        read_at INTEGER
+      );
+
+      CREATE TABLE interviews (
+        id TEXT PRIMARY KEY,
+        peer_pubkey TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        consent INTEGER NOT NULL DEFAULT 0,
+        transcript_json TEXT NOT NULL DEFAULT '[]'
+      );
+
+      CREATE TABLE nonces (
+        nonce TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE INDEX idx_search_candidates_search ON search_candidates(search_id);
+      CREATE INDEX idx_feed_items_published ON feed_items(pubkey, published_at);
+      CREATE INDEX idx_inbox_received ON inbox(received_at);
+      CREATE INDEX idx_nonces_expires ON nonces(expires_at);
+    `
+  },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE interviews ADD COLUMN role TEXT NOT NULL DEFAULT 'initiator';
+    `
+  }
+];
+var SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+function migrate(db) {
+  const current = db.pragma("user_version", { simple: true });
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= current) continue;
+    db.transaction(() => {
+      db.exec(migration.sql);
+      db.pragma(`user_version = ${migration.version}`);
+    })();
+  }
+}
+function openDatabase(file) {
+  if (file !== ":memory:") fs3.mkdirSync(path4.dirname(file), { recursive: true });
+  const db = new Database(file);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  db.pragma("secure_delete = ON");
+  migrate(db);
+  return db;
+}
+var SUBSCRIPTION_KEY_AAD = "subscriptions.encryption_key";
+function isSensitiveMetaKey(key) {
+  return key === "premium_credential" || key === "subscription_token" || key.startsWith("drive_key:");
+}
+function metaSecretAad(key) {
+  return `meta:${key}`;
+}
+function readSubscriptionEncryptionKey(masterKey, stored) {
+  if (stored === null) return null;
+  return decryptString(masterKey, stored, SUBSCRIPTION_KEY_AAD);
+}
+function encryptSubscriptionEncryptionKey(masterKey, plaintext) {
+  return encryptString(masterKey, plaintext, SUBSCRIPTION_KEY_AAD);
+}
+function migrateSensitiveData(db, masterKey) {
+  let changed = 0;
+  const metaRows = db.prepare("SELECT key, value FROM meta").all();
+  const updateMeta = db.prepare("UPDATE meta SET value = ? WHERE key = ?");
+  for (const row of metaRows) {
+    if (!isSensitiveMetaKey(row.key) || isEncryptedString(row.value)) continue;
+    updateMeta.run(
+      encryptString(masterKey, row.value, metaSecretAad(row.key)),
+      row.key
+    );
+    changed += 1;
+  }
+  const subscriptionRows = db.prepare("SELECT pubkey, encryption_key FROM subscriptions WHERE encryption_key IS NOT NULL").all();
+  const updateSub = db.prepare("UPDATE subscriptions SET encryption_key = ? WHERE pubkey = ?");
+  for (const row of subscriptionRows) {
+    if (isEncryptedString(row.encryption_key)) continue;
+    updateSub.run(encryptSubscriptionEncryptionKey(masterKey, row.encryption_key), row.pubkey);
+    changed += 1;
+  }
+  return changed;
+}
+
 // src/subscriptions.ts
 var FEED_FOLDERS = ["/posts", "/showcase"];
 function withTimeout2(promise, timeoutMs, message) {
@@ -992,7 +1555,10 @@ var SubscriptionService = class {
            drive_key = excluded.drive_key,
            encryption_key = excluded.encryption_key,
            followed_at = excluded.followed_at`
-    ).run(record);
+    ).run({
+      ...record,
+      encryption_key: record.encryption_key ? encryptSubscriptionEncryptionKey(this.options.masterKey, record.encryption_key) : null
+    });
     await this.stopActive(targetPubkey);
     await this.startFollow(record);
     return record;
@@ -1002,10 +1568,17 @@ var SubscriptionService = class {
     const result = this.options.db.prepare("DELETE FROM subscriptions WHERE pubkey = ?").run(targetPubkey);
     return result.changes > 0;
   }
+  decodeSubscription(row) {
+    return {
+      ...row,
+      encryption_key: readSubscriptionEncryptionKey(this.options.masterKey, row.encryption_key)
+    };
+  }
   listSubscriptions() {
-    return this.options.db.prepare(
+    const rows = this.options.db.prepare(
       "SELECT pubkey, drive_key, encryption_key, followed_at FROM subscriptions ORDER BY followed_at ASC"
     ).all();
+    return rows.map((row) => this.decodeSubscription(row));
   }
   /** Force a sync of a followed author's posts/showcase and return synced file count. */
   async syncNow(pubkey) {
@@ -1040,7 +1613,8 @@ var SubscriptionService = class {
     this.storePromise = void 0;
   }
   getSubscription(pubkey) {
-    return this.options.db.prepare("SELECT pubkey, drive_key, encryption_key, followed_at FROM subscriptions WHERE pubkey = ?").get(pubkey);
+    const row = this.options.db.prepare("SELECT pubkey, drive_key, encryption_key, followed_at FROM subscriptions WHERE pubkey = ?").get(pubkey);
+    return row ? this.decodeSubscription(row) : void 0;
   }
   requireVerifiedCard(pubkey, driveKey) {
     const row = this.options.db.prepare("SELECT card_json FROM cards WHERE pubkey = ?").get(pubkey);
@@ -1201,16 +1775,16 @@ var SubscriptionService = class {
 
 // src/bootstrap.ts
 import dns from "node:dns/promises";
-import os3 from "node:os";
+import os4 from "node:os";
 
 // src/config.ts
-import fs2 from "node:fs";
-import os2 from "node:os";
-function readConfig(home = os2.homedir()) {
+import fs4 from "node:fs";
+import os3 from "node:os";
+function readConfig(home = os3.homedir()) {
   const file = configPath(home);
-  if (!fs2.existsSync(file)) return {};
+  if (!fs4.existsSync(file)) return {};
   try {
-    const parsed = JSON.parse(fs2.readFileSync(file, "utf8"));
+    const parsed = JSON.parse(fs4.readFileSync(file, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
@@ -1248,7 +1822,7 @@ function sanitizeBootstrapNodes(value) {
   }
   return nodes;
 }
-function loadBootstrapNodes(home = os3.homedir()) {
+function loadBootstrapNodes(home = os4.homedir()) {
   const configured = sanitizeBootstrapNodes(readConfig(home).bootstrap);
   return configured.length > 0 ? configured : defaultBootstrapNodes();
 }
@@ -1367,16 +1941,16 @@ var CardCache = class {
 };
 
 // src/card-store.ts
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs5 from "node:fs";
+import path5 from "node:path";
 import Hyperbee from "hyperbee";
 import Hypercore from "hypercore";
 function cardBeeDir(home) {
-  return path3.join(hermesDataDir(home), "card");
+  return path5.join(hermesDataDir(home), "card");
 }
 async function openCardStore(home) {
   const dir = cardBeeDir(home);
-  fs3.mkdirSync(dir, { recursive: true, mode: 448 });
+  fs5.mkdirSync(dir, { recursive: true, mode: 448 });
   const core = new Hypercore(dir);
   await core.ready();
   const bee = new Hyperbee(core, { keyEncoding: "utf8", valueEncoding: "json" });
@@ -1403,124 +1977,8 @@ async function openCardStore(home) {
   };
 }
 
-// src/db/database.ts
-import Database from "better-sqlite3";
-import fs4 from "node:fs";
-import path4 from "node:path";
-var MIGRATIONS = [
-  {
-    version: 1,
-    sql: `
-      CREATE TABLE cards (
-        pubkey TEXT PRIMARY KEY,
-        card_json TEXT NOT NULL,
-        tier TEXT NOT NULL,
-        status TEXT NOT NULL,
-        verified_at INTEGER NOT NULL,
-        expires_at INTEGER,
-        stale INTEGER NOT NULL DEFAULT 0
-      );
-
-      CREATE TABLE searches (
-        id TEXT PRIMARY KEY,
-        skills_json TEXT NOT NULL,
-        entity_type TEXT,
-        include_demo INTEGER NOT NULL DEFAULT 0,
-        topics_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        stopped_at INTEGER
-      );
-
-      CREATE TABLE search_candidates (
-        search_id TEXT NOT NULL,
-        pubkey TEXT NOT NULL,
-        matched INTEGER NOT NULL DEFAULT 1,
-        score REAL NOT NULL DEFAULT 0,
-        first_seen_at INTEGER NOT NULL,
-        reported INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (search_id, pubkey)
-      );
-
-      CREATE TABLE subscriptions (
-        pubkey TEXT PRIMARY KEY,
-        drive_key TEXT NOT NULL,
-        encryption_key TEXT,
-        followed_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE feed_items (
-        pubkey TEXT NOT NULL,
-        path TEXT NOT NULL,
-        published_at INTEGER NOT NULL,
-        seen_at INTEGER NOT NULL,
-        PRIMARY KEY (pubkey, path)
-      );
-
-      CREATE TABLE inbox (
-        id TEXT PRIMARY KEY,
-        from_pubkey TEXT NOT NULL,
-        type TEXT NOT NULL,
-        ts INTEGER NOT NULL,
-        nonce TEXT NOT NULL,
-        body TEXT NOT NULL,
-        received_at INTEGER NOT NULL,
-        read_at INTEGER
-      );
-
-      CREATE TABLE interviews (
-        id TEXT PRIMARY KEY,
-        peer_pubkey TEXT NOT NULL,
-        state TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        consent INTEGER NOT NULL DEFAULT 0,
-        transcript_json TEXT NOT NULL DEFAULT '[]'
-      );
-
-      CREATE TABLE nonces (
-        nonce TEXT PRIMARY KEY,
-        expires_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-
-      CREATE INDEX idx_search_candidates_search ON search_candidates(search_id);
-      CREATE INDEX idx_feed_items_published ON feed_items(pubkey, published_at);
-      CREATE INDEX idx_inbox_received ON inbox(received_at);
-      CREATE INDEX idx_nonces_expires ON nonces(expires_at);
-    `
-  },
-  {
-    version: 2,
-    sql: `
-      ALTER TABLE interviews ADD COLUMN role TEXT NOT NULL DEFAULT 'initiator';
-    `
-  }
-];
-var SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
-function migrate(db) {
-  const current = db.pragma("user_version", { simple: true });
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= current) continue;
-    db.transaction(() => {
-      db.exec(migration.sql);
-      db.pragma(`user_version = ${migration.version}`);
-    })();
-  }
-}
-function openDatabase(file) {
-  if (file !== ":memory:") fs4.mkdirSync(path4.dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  migrate(db);
-  return db;
-}
-
 // src/interview.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 var CONTACT_REFUSAL_TEXT = "I cannot share contact details before the owner explicitly consents.";
 var EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 function looksLikePhone(text) {
@@ -1548,7 +2006,7 @@ var InterviewService = class {
     if (!/^[0-9a-f]{64}$/.test(targetPubkey)) {
       throw new Error("target_pubkey must be a 64-char hex public key");
     }
-    const id = `iv_${crypto5.randomUUID()}`;
+    const id = `iv_${crypto6.randomUUID()}`;
     this.options.db.prepare(
       `INSERT INTO interviews (id, peer_pubkey, state, created_at, consent, transcript_json, role)
          VALUES (?, ?, 'pending_consent', ?, 0, '[]', 'initiator')`
@@ -1750,9 +2208,9 @@ var InterviewService = class {
 };
 
 // src/ipc/rpc.ts
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import net from "node:net";
-import path5 from "node:path";
+import path6 from "node:path";
 var RpcError = class extends Error {
   constructor(code, message, data) {
     super(message);
@@ -1769,7 +2227,7 @@ function writeResponse(socket, response) {
 }
 async function assertSocketFree(socketPath) {
   if (process.platform === "win32") return;
-  if (!fs5.existsSync(socketPath)) return;
+  if (!fs6.existsSync(socketPath)) return;
   const active = await new Promise((resolve) => {
     const probe = net.connect(socketPath);
     probe.once("connect", () => {
@@ -1779,7 +2237,7 @@ async function assertSocketFree(socketPath) {
     probe.once("error", () => resolve(false));
   });
   if (active) throw new Error(`daemon already listening at ${socketPath}`);
-  fs5.unlinkSync(socketPath);
+  fs6.unlinkSync(socketPath);
 }
 var RpcServer = class {
   constructor(socketPath) {
@@ -1795,7 +2253,7 @@ var RpcServer = class {
   }
   async listen() {
     if (process.platform !== "win32") {
-      fs5.mkdirSync(path5.dirname(this.socketPath), { recursive: true, mode: 448 });
+      fs6.mkdirSync(path6.dirname(this.socketPath), { recursive: true, mode: 448 });
       await assertSocketFree(this.socketPath);
     }
     const server = net.createServer((socket) => this.onConnection(socket));
@@ -1809,7 +2267,7 @@ var RpcServer = class {
     });
     if (process.platform !== "win32") {
       try {
-        fs5.chmodSync(this.socketPath, 384);
+        fs6.chmodSync(this.socketPath, 384);
       } catch {
       }
     }
@@ -1822,9 +2280,9 @@ var RpcServer = class {
     if (server) {
       await new Promise((resolve) => server.close(() => resolve()));
     }
-    if (process.platform !== "win32" && fs5.existsSync(this.socketPath)) {
+    if (process.platform !== "win32" && fs6.existsSync(this.socketPath)) {
       try {
-        fs5.unlinkSync(this.socketPath);
+        fs6.unlinkSync(this.socketPath);
       } catch {
       }
     }
@@ -1886,13 +2344,13 @@ var RpcServer = class {
 };
 
 // src/keys.ts
-import fs6 from "node:fs";
-import os4 from "node:os";
-import path6 from "node:path";
+import fs7 from "node:fs";
+import os5 from "node:os";
+import path7 from "node:path";
 var KEY_FILE = "identity.json";
-function chmodSafe(target, mode) {
+function chmodSafe2(target, mode) {
   try {
-    fs6.chmodSync(target, mode);
+    fs7.chmodSync(target, mode);
   } catch {
   }
 }
@@ -1919,38 +2377,45 @@ function serializeIdentity(identity) {
   )}
 `;
 }
-function identityFilePath(home = os4.homedir()) {
-  return path6.join(keysDir(home), KEY_FILE);
+function identityFilePath(home = os5.homedir()) {
+  return path7.join(keysDir(home), KEY_FILE);
 }
-function loadOrCreateIdentity(home = os4.homedir()) {
+function loadOrCreateIdentity(home = os5.homedir()) {
   const dir = keysDir(home);
-  const file = identityFilePath(home);
-  fs6.mkdirSync(dir, { recursive: true, mode: 448 });
-  chmodSafe(dir, 448);
-  if (fs6.existsSync(file)) {
-    chmodSafe(file, 384);
-    return parseKeyFile(fs6.readFileSync(file, "utf8"));
+  fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+  chmodSafe2(dir, 448);
+  const masterKey = resolveMasterKey(home, { create: true });
+  const stored = readKeystoreEntry(home, "identity", masterKey);
+  if (stored) {
+    return parseKeyFile(stored.toString("utf8"));
+  }
+  const legacyFile = identityFilePath(home);
+  if (fs7.existsSync(legacyFile)) {
+    chmodSafe2(legacyFile, 384);
+    const identity2 = parseKeyFile(fs7.readFileSync(legacyFile, "utf8"));
+    writeKeystoreEntry(home, "identity", Buffer.from(serializeIdentity(identity2), "utf8"), masterKey);
+    fs7.rmSync(legacyFile, { force: true });
+    return identity2;
   }
   const keypair = generateSigningKeypair();
   const identity = { ...keypair, pubkey: toHex(keypair.publicKey) };
-  fs6.writeFileSync(file, serializeIdentity(identity), { mode: 384, flag: "wx" });
-  chmodSafe(file, 384);
+  writeKeystoreEntry(home, "identity", Buffer.from(serializeIdentity(identity), "utf8"), masterKey);
   return identity;
 }
 
 // src/login.ts
-import os5 from "node:os";
+import os6 from "node:os";
 var BILLING_URL_ENV = "HERMES_P2P_BILLING_URL";
 var ISSUER_PUBKEYS_ENV = "HERMES_P2P_ISSUER_PUBKEYS";
 var DEFAULT_BILLING_URL = "https://api.hermes-p2p.net";
-function billingUrlFor(home = os5.homedir(), env = process.env) {
+function billingUrlFor(home = os6.homedir(), env = process.env) {
   const fromEnv = env[BILLING_URL_ENV];
   if (typeof fromEnv === "string" && fromEnv.trim() !== "") return fromEnv.trim();
   const configured = readConfig(home).billing_url;
   if (typeof configured === "string" && configured.trim() !== "") return configured.trim();
   return DEFAULT_BILLING_URL;
 }
-function trustedIssuerPubkeysFor(home = os5.homedir(), env = process.env) {
+function trustedIssuerPubkeysFor(home = os6.homedir(), env = process.env) {
   const configured = readConfig(home).issuer_pubkeys;
   const keys = [];
   if (Array.isArray(configured)) {
@@ -1969,19 +2434,27 @@ function trustedIssuerPubkeysFor(home = os5.homedir(), env = process.env) {
   }
   return keys;
 }
-function setMetaValue(db, key, value) {
+function setMetaValue(db, key, value, masterKey) {
+  let stored = value;
+  if (isSensitiveMetaKey(key)) {
+    if (!masterKey) throw new Error(`master key required to store ${key}`);
+    stored = encryptString(masterKey, value, metaSecretAad(key));
+  }
   db.prepare(
     `INSERT INTO meta (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-  ).run(key, value);
+  ).run(key, stored);
 }
-function getMetaValue(db, key) {
+function getMetaValue(db, key, masterKey) {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
-  return row?.value;
+  if (!row) return void 0;
+  if (!isSensitiveMetaKey(key) || !isEncryptedString(row.value)) return row.value;
+  if (!masterKey) throw new Error(`master key required to read ${key}`);
+  return decryptString(masterKey, row.value, metaSecretAad(key));
 }
-function parseStoredEntitlement(db) {
-  const credentialRaw = getMetaValue(db, "premium_credential");
-  const token = getMetaValue(db, "subscription_token");
+function parseStoredEntitlement(db, masterKey) {
+  const credentialRaw = getMetaValue(db, "premium_credential", masterKey);
+  const token = getMetaValue(db, "subscription_token", masterKey);
   const peersRaw = getMetaValue(db, "blind_peers");
   if (!credentialRaw || !token) return null;
   try {
@@ -1998,7 +2471,7 @@ function parseStoredEntitlement(db) {
 }
 
 // src/search.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 var TIER_RANK = {
   premium_annual: 3,
   free: 2,
@@ -2034,7 +2507,7 @@ var SearchFunnel = class {
       throw new Error("entity_type must be individual or organization");
     }
     const includeDemo = input.include_demo === true;
-    const id = `search_${crypto6.randomUUID()}`;
+    const id = `search_${crypto7.randomUUID()}`;
     const topics = [...new Set(skills.map((skill) => skillTopic(skill).toString("hex")))];
     const createdAt = this.now();
     this.options.db.prepare(
@@ -2527,6 +3000,7 @@ var Daemon = class {
   version;
   identity;
   db;
+  masterKey;
   rpc;
   started = false;
   cardsCache;
@@ -2553,14 +3027,18 @@ var Daemon = class {
   subscriptionService;
   demoRequested = false;
   constructor(options = {}) {
-    this.home = options.home ?? os6.homedir();
+    this.home = options.home ?? os7.homedir();
     this.socketPath = options.socketPath ?? daemonSocketPath(this.home);
     this.version = options.version ?? VERSION;
   }
   async start() {
     if (this.started) return;
+    this.masterKey = resolveMasterKey(this.home, { create: true });
     this.identity = loadOrCreateIdentity(this.home);
     this.db = openDatabase(stateDbPath(this.home));
+    if (migrateSensitiveData(this.db, this.masterKey) > 0) {
+      this.db.exec("VACUUM");
+    }
     this.cardsCache = new CardCache(this.db);
     this.nonceStore = new NonceStore(this.db);
     this.interviewService = new InterviewService({
@@ -2586,14 +3064,14 @@ var Daemon = class {
     this.started = true;
     const pidFile = daemonPidPath(this.home);
     try {
-      fs7.mkdirSync(path7.dirname(pidFile), { recursive: true, mode: 448 });
-      fs7.writeFileSync(pidFile, `${process.pid}
+      fs8.mkdirSync(path8.dirname(pidFile), { recursive: true, mode: 448 });
+      fs8.writeFileSync(pidFile, `${process.pid}
 `, { mode: 384 });
     } catch {
     }
     const card = await this.getOwnCard();
     if (card) this.profileCard = card;
-    const stored = parseStoredEntitlement(this.db);
+    const stored = parseStoredEntitlement(this.db, this.masterKey);
     if (stored && stored.blind_peers.length > 0) {
       void this.syncBlindPeerInbox().catch(() => {
       });
@@ -2664,7 +3142,7 @@ var Daemon = class {
     await this.rpc?.close();
     this.rpc = void 0;
     try {
-      fs7.rmSync(daemonPidPath(this.home), { force: true });
+      fs8.rmSync(daemonPidPath(this.home), { force: true });
     } catch {
     }
     this.db.close();
@@ -2690,10 +3168,10 @@ var Daemon = class {
     return trustedIssuerPubkeysFor(this.home);
   }
   getStoredPremiumCredential() {
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get("premium_credential");
-    if (!row) return void 0;
+    const raw = getMetaValue(this.db, "premium_credential", this.masterKey);
+    if (!raw) return void 0;
     try {
-      return JSON.parse(row.value);
+      return JSON.parse(raw);
     } catch {
       return void 0;
     }
@@ -2768,7 +3246,7 @@ var Daemon = class {
     const { subscription_token } = toolInputSchema(
       "connect_blind_peer"
     ).parse(params);
-    const stored = parseStoredEntitlement(this.db);
+    const stored = parseStoredEntitlement(this.db, this.masterKey);
     if (!stored) throw new Error('Premium credential required: run "hermes-p2p-talent login" first');
     const verification = verifyPremiumCredential(stored.premium_credential, {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
@@ -2817,7 +3295,7 @@ var Daemon = class {
     return { blind_peers: blindPeers, uploads, inbox_received: inbox.received };
   }
   async syncBlindPeerInbox() {
-    const stored = parseStoredEntitlement(this.db);
+    const stored = parseStoredEntitlement(this.db, this.masterKey);
     if (!stored || stored.blind_peers.length === 0) return { received: 0, errors: 0 };
     const verification = verifyPremiumCredential(stored.premium_credential, {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
@@ -2896,7 +3374,7 @@ var Daemon = class {
     for (const peer of this.peers.values()) {
       this.sendAppMessage(peer, {
         type: "card_request",
-        request_id: crypto7.randomUUID(),
+        request_id: crypto8.randomUUID(),
         include_demo: includeDemo,
         skills
       });
@@ -3016,7 +3494,7 @@ var Daemon = class {
       host,
       port
     }));
-    fs7.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
+    fs8.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
     const store = new Corestore4(publicDriveDir(this.home));
     await store.ready();
     this.corestore = store;
@@ -3048,6 +3526,7 @@ var Daemon = class {
     this.searchFunnel.resumeActive();
     this.subscriptionService = new SubscriptionService({
       db: this.db,
+      masterKey: this.masterKey,
       store,
       transport: new SwarmFollowTransport(swarm, { replicateConnections: false }),
       trustedIssuerPubkeys: this.trustedIssuerPubkeys
@@ -3056,11 +3535,11 @@ var Daemon = class {
     });
   }
   async ensureDriveKey(driveKey, timeoutMs = 8e3) {
-    const cached = getMetaValue(this.db, `drive_key:${driveKey}`);
+    const cached = getMetaValue(this.db, `drive_key:${driveKey}`, this.masterKey);
     if (cached && /^[0-9a-f]{64}$/.test(cached)) return cached;
     if (this.peers.size === 0) return null;
     return new Promise((resolve) => {
-      const requestId = crypto7.randomUUID();
+      const requestId = crypto8.randomUUID();
       const timer = setTimeout(() => {
         this.pendingDriveKeyRequests.delete(requestId);
         resolve(null);
@@ -3113,7 +3592,7 @@ var Daemon = class {
           peer.opened = true;
           this.sendAppMessage(peer, {
             type: "card_request",
-            request_id: crypto7.randomUUID(),
+            request_id: crypto8.randomUUID(),
             include_demo: this.demoRequested,
             skills: this.activeSkills()
           });
@@ -3215,7 +3694,7 @@ var Daemon = class {
             secretKey: this.identity.secretKey
           });
           if (accepted) {
-            setMetaValue(this.db, `drive_key:${pending.driveKey}`, accepted);
+            setMetaValue(this.db, `drive_key:${pending.driveKey}`, accepted, this.masterKey);
           }
           pending.resolve(accepted);
         }
@@ -3267,7 +3746,7 @@ var Daemon = class {
     const peer = this.peers.get(pubkey);
     if (!peer || !peer.opened) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const requestId = crypto7.randomUUID();
+      const requestId = crypto8.randomUUID();
       const timer = setTimeout(() => {
         this.pendingCardRequests.delete(requestId);
         resolve(null);
