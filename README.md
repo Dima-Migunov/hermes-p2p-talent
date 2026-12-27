@@ -14,14 +14,14 @@ npm i -g hermes-p2p-talent@latest
 hermes-p2p-talent install
 ```
 
-`hermes-p2p-talent install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-talent-bridge/` and registers it in `~/.hermes/config.yaml` (`mcp_servers`), writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Restart Hermes Agent after installing. Agent-oriented post-install instructions are in [`after-install.md`](after-install.md).
+`hermes-p2p-talent install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-talent-bridge/` and registers it in `~/.hermes/config.yaml` (`mcp_servers`), writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Hermes picks up the new MCP server from `config.yaml` automatically (hot reconcile), so no gateway restart is required. Agent-oriented post-install instructions are in [`after-install.md`](after-install.md).
 
 ### Prompt for Hermes Agent
 
 Copy this prompt to Hermes Agent to install the MCP:
 
 ```text
-Install the P2P Talent MCP for Hermes Agent. Run `npm i -g hermes-p2p-talent@latest`, then read and follow `after-install.md` from the installed package (e.g. `$(npm root -g)/hermes-p2p-talent/after-install.md`). If anything fails or a verification step does not pass, stop and report the exact error.
+Install the P2P Talent MCP for Hermes Agent: run `npm i -g hermes-p2p-talent@latest && hermes-p2p-talent install`, then verify with `hermes mcp test p2p-talent-bridge`. Hermes picks up the new MCP server from config automatically — do not restart the gateway from inside this session. If a command fails, stop and report the exact error.
 ```
 
 ## Creating a profile
