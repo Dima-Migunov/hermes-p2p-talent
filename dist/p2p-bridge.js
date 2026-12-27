@@ -36766,7 +36766,7 @@ function hermesDataDir(home = os.homedir()) {
   return path.join(home, ".hermes-p2p");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-daemon";
+  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
   return path.join(hermesDataDir(home), "daemon.sock");
 }
 
@@ -37009,7 +37009,7 @@ async function runBridge() {
 
 // src/bridge/main.ts
 runBridge().catch((error62) => {
-  process.stderr.write(`[hermes-p2p] p2p-bridge failed: ${String(error62)}
+  process.stderr.write(`[hermes-p2p-talent] p2p-bridge failed: ${String(error62)}
 `);
   process.exit(1);
 });

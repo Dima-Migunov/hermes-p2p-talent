@@ -1,6 +1,6 @@
 # hermes-p2p-talent
 
-P2P talent network client for Hermes Agent: local daemon, thin MCP bridge (`p2p-bridge`), CLI, and agent skills.
+Hermes P2P Talent network client for Hermes Agent: local daemon, thin MCP bridge (`p2p-bridge`), CLI, and agent skills.
 
 ## Requirements
 
@@ -11,29 +11,29 @@ P2P talent network client for Hermes Agent: local daemon, thin MCP bridge (`p2p-
 
 ```sh
 npm i -g hermes-p2p-talent@latest
-hermes-p2p install
+hermes-p2p-talent install
 ```
 
-`hermes-p2p install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-bridge/` and registers it in `~/.hermes/config.json`, writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Restart Hermes Agent after installing.
+`hermes-p2p-talent install` creates the node key in `~/.hermes-p2p/keys/`, copies the skills to `~/.hermes/skills/p2p-talent-network/`, installs the MCP bridge in `~/.hermes/mcp_servers/p2p-bridge/` and registers it in `~/.hermes/config.yaml` (`mcp_servers`), writes the bootstrap list (3 project servers first, public Holepunch fallback), installs the autostart unit (systemd --user, launchd, or Task Scheduler) and starts the daemon. Restart Hermes Agent after installing.
 
 ## CLI usage
 
-Both `hermes-p2p` and `hp2p` resolve to the same CLI.
+Both `hermes-p2p-talent` and `hp2p` resolve to the same CLI.
 
 ```sh
-hermes-p2p install
-hermes-p2p uninstall
-hermes-p2p uninstall --purge
-hermes-p2p update
-hermes-p2p login
-hermes-p2p export-keys [output]
+hermes-p2p-talent install
+hermes-p2p-talent uninstall
+hermes-p2p-talent uninstall --purge
+hermes-p2p-talent update
+hermes-p2p-talent login
+hermes-p2p-talent export-keys [output]
 ```
 
-- `hermes-p2p install` — generate keys, copy skills, register the MCP bridge, write bootstrap config, install autostart and start the daemon.
-- `hermes-p2p uninstall` — stops the daemon and removes autostart, MCP registration and skills. Node data in `~/.hermes-p2p/` (keys, portfolio drive, `state.sqlite`) is kept unless `--purge` is passed.
-- `hermes-p2p update` — updates the npm package and restarts the daemon.
-- `hermes-p2p login` — opens browser authentication on the billing domain and stores the Premium credential, subscription token and Blind Peer access. On headless machines set `HERMES_P2P_TOKEN` (or pass `--token <token>`) to log in without a browser.
-- `hermes-p2p export-keys [output]` — writes a portable backup of the node keys (default `hermes-p2p-keys-backup.json`).
+- `hermes-p2p-talent install` — generate keys, copy skills, register the MCP bridge, write bootstrap config, install autostart and start the daemon.
+- `hermes-p2p-talent uninstall` — stops the daemon and removes autostart, MCP registration and skills. Node data in `~/.hermes-p2p/` (keys, portfolio drive, `state.sqlite`) is kept unless `--purge` is passed.
+- `hermes-p2p-talent update` — updates the npm package and restarts the daemon.
+- `hermes-p2p-talent login` — opens browser authentication on the billing domain and stores the Premium credential, subscription token and Blind Peer access. On headless machines set `HERMES_P2P_TOKEN` (or pass `--token <token>`) to log in without a browser.
+- `hermes-p2p-talent export-keys [output]` — writes a portable backup of the node keys (default `hermes-p2p-talent-keys-backup.json`).
 
 ## Node data and configuration
 

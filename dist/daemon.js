@@ -565,7 +565,7 @@ function daemonPidPath(home = os.homedir()) {
   return path.join(hermesDataDir(home), "daemon.pid");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-daemon";
+  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
   return path.join(hermesDataDir(home), "daemon.sock");
 }
 
@@ -2769,7 +2769,7 @@ var Daemon = class {
       "connect_blind_peer"
     ).parse(params);
     const stored = parseStoredEntitlement(this.db);
-    if (!stored) throw new Error('Premium credential required: run "hermes-p2p login" first');
+    if (!stored) throw new Error('Premium credential required: run "hermes-p2p-talent login" first');
     const verification = verifyPremiumCredential(stored.premium_credential, {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
       holderPubkey: this.identity.pubkey
@@ -3291,12 +3291,12 @@ function runDaemon(options = {}) {
   const shutdown = (signal) => {
     if (stopping) return;
     stopping = true;
-    process.stderr.write(`[hermes-p2p] ${signal} received, shutting down
+    process.stderr.write(`[hermes-p2p-talent] ${signal} received, shutting down
 `);
     daemon.stop().then(
       () => process.exit(0),
       (error) => {
-        process.stderr.write(`[hermes-p2p] shutdown failed: ${String(error)}
+        process.stderr.write(`[hermes-p2p-talent] shutdown failed: ${String(error)}
 `);
         process.exit(1);
       }
@@ -3306,11 +3306,11 @@ function runDaemon(options = {}) {
   process.on("SIGINT", () => shutdown("SIGINT"));
   daemon.start().then(
     () => {
-      process.stderr.write(`[hermes-p2p] daemon listening on ${daemon.socketPath}
+      process.stderr.write(`[hermes-p2p-talent] daemon listening on ${daemon.socketPath}
 `);
     },
     (error) => {
-      process.stderr.write(`[hermes-p2p] daemon failed to start: ${String(error)}
+      process.stderr.write(`[hermes-p2p-talent] daemon failed to start: ${String(error)}
 `);
       process.exit(1);
     }

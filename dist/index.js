@@ -783,7 +783,7 @@ function daemonPidPath(home = os.homedir()) {
   return path.join(hermesDataDir(home), "daemon.pid");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-daemon";
+  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
   return path.join(hermesDataDir(home), "daemon.sock");
 }
 
@@ -2263,12 +2263,12 @@ function loadOrCreateIdentity(home = os4.homedir()) {
 function exportKeys(home, outputPath) {
   const file = identityFilePath(home);
   if (!fs6.existsSync(file)) {
-    throw new Error(`no node key found at ${file}; start the daemon or run "hermes-p2p install" first`);
+    throw new Error(`no node key found at ${file}; start the daemon or run "hermes-p2p-talent install" first`);
   }
   const identity = parseKeyFile(fs6.readFileSync(file, "utf8"));
   const backup = JSON.stringify(
     {
-      format: "hermes-p2p-keys-backup",
+      format: "hermes-p2p-talent-keys-backup",
       version: 1,
       exported_at: (/* @__PURE__ */ new Date()).toISOString(),
       pubkey: identity.pubkey,
@@ -3297,7 +3297,7 @@ var Daemon = class {
       "connect_blind_peer"
     ).parse(params);
     const stored = parseStoredEntitlement(this.db);
-    if (!stored) throw new Error('Premium credential required: run "hermes-p2p login" first');
+    if (!stored) throw new Error('Premium credential required: run "hermes-p2p-talent login" first');
     const verification = verifyPremiumCredential(stored.premium_credential, {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
       holderPubkey: this.identity.pubkey

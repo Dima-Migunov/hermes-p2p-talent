@@ -33,7 +33,7 @@ jobs:
         run: |
           package_name="$(node -p "require('./package.json').name")"
           npm install -g "$package_name@alpha"
-          hermes-p2p --version
+          hermes-p2p-talent --version
       - name: Promote alpha to latest
         run: |
           package_name="$(node -p "require('./package.json').name")"

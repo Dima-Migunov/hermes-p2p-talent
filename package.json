@@ -1,13 +1,13 @@
 {
   "name": "hermes-p2p-talent",
   "version": "0.1.0",
-  "description": "P2P talent network client daemon, MCP bridge, CLI and skills for Hermes Agent",
+  "description": "Hermes P2P Talent network client daemon, MCP bridge, CLI and skills for Hermes Agent",
   "license": "UNLICENSED",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
   "bin": {
-    "hermes-p2p": "dist/cli.js",
+    "hermes-p2p-talent": "dist/cli.js",
     "hp2p": "dist/cli.js"
   },
   "files": [

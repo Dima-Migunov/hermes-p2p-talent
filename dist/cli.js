@@ -39,7 +39,7 @@ function daemonPidPath(home = os.homedir()) {
   return path.join(hermesDataDir(home), "daemon.pid");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-daemon";
+  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
   return path.join(hermesDataDir(home), "daemon.sock");
 }
 
@@ -205,12 +205,12 @@ function loadOrCreateIdentity(home = os3.homedir()) {
 function exportKeys(home, outputPath) {
   const file = identityFilePath(home);
   if (!fs2.existsSync(file)) {
-    throw new Error(`no node key found at ${file}; start the daemon or run "hermes-p2p install" first`);
+    throw new Error(`no node key found at ${file}; start the daemon or run "hermes-p2p-talent install" first`);
   }
   const identity = parseKeyFile(fs2.readFileSync(file, "utf8"));
   const backup = JSON.stringify(
     {
-      format: "hermes-p2p-keys-backup",
+      format: "hermes-p2p-talent-keys-backup",
       version: 1,
       exported_at: (/* @__PURE__ */ new Date()).toISOString(),
       pubkey: identity.pubkey,
@@ -268,16 +268,16 @@ function xmlEscape(value) {
 }
 function autostartPath(home, platform = process.platform) {
   if (platform === "darwin") {
-    return path3.join(home, "Library", "LaunchAgents", "com.hermes.p2p.daemon.plist");
+    return path3.join(home, "Library", "LaunchAgents", "com.hermes.p2p.talent.daemon.plist");
   }
   if (platform === "win32") {
-    return path3.join(hermesHome(home), "autostart", "hermes-p2p-daemon.cmd");
+    return path3.join(hermesHome(home), "autostart", "hermes-p2p-talent-daemon.cmd");
   }
-  return path3.join(home, ".config", "systemd", "user", "hermes-p2p.service");
+  return path3.join(home, ".config", "systemd", "user", "hermes-p2p-talent.service");
 }
 function systemdUnit(nodePath, daemonEntry) {
   return `[Unit]
-Description=Hermes P2P talent network daemon
+Description=Hermes P2P Talent daemon
 After=network-online.target
 
 [Service]
@@ -296,7 +296,7 @@ function launchdPlist(nodePath, daemonEntry) {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.hermes.p2p.daemon</string>
+  <string>com.hermes.p2p.talent.daemon</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xmlEscape(nodePath)}</string>
@@ -349,12 +349,12 @@ async function installAutostart(home, daemonEntry, options = {}) {
     } else if (platform === "win32") {
       activated = runQuiet(
         "schtasks",
-        ["/Create", "/TN", "hermes-p2p-daemon", "/TR", `"${nodePath}" "${daemonEntry}"`, "/SC", "ONLOGON", "/F"],
+        ["/Create", "/TN", "hermes-p2p-talent-daemon", "/TR", `"${nodePath}" "${daemonEntry}"`, "/SC", "ONLOGON", "/F"],
         home
       );
     } else {
       const reload = runQuiet("systemctl", ["--user", "daemon-reload"], home);
-      const enable = runQuiet("systemctl", ["--user", "enable", "hermes-p2p.service"], home);
+      const enable = runQuiet("systemctl", ["--user", "enable", "hermes-p2p-talent.service"], home);
       activated = reload && enable;
     }
   }
@@ -371,9 +371,9 @@ async function removeAutostart(home, options = {}) {
   if (platform === "darwin") {
     runQuiet("launchctl", ["unload", "-w", target], home);
   } else if (platform === "win32") {
-    runQuiet("schtasks", ["/Delete", "/TN", "hermes-p2p-daemon", "/F"], home);
+    runQuiet("schtasks", ["/Delete", "/TN", "hermes-p2p-talent-daemon", "/F"], home);
   } else {
-    runQuiet("systemctl", ["--user", "disable", "hermes-p2p.service"], home);
+    runQuiet("systemctl", ["--user", "disable", "hermes-p2p-talent.service"], home);
     runQuiet("systemctl", ["--user", "daemon-reload"], home);
   }
   return { removed, path: target };
@@ -549,7 +549,7 @@ import fs5 from "node:fs";
 import os5 from "node:os";
 import path4 from "node:path";
 function hermesConfigPath(home = os5.homedir()) {
-  return path4.join(hermesHome(home), "config.json");
+  return path4.join(hermesHome(home), "config.yaml");
 }
 function mcpServersDir(home = os5.homedir()) {
   return path4.join(hermesHome(home), "mcp_servers");
@@ -563,39 +563,92 @@ function installedBridgePath(home = os5.homedir()) {
 function skillsInstallDir(home = os5.homedir()) {
   return path4.join(hermesHome(home), "skills", "p2p-talent-network");
 }
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+var SECTION = "mcp_servers";
+var SECTION_RE = /^mcp_servers:\s*(#.*)?$/;
+var EMPTY_SECTION_RE = /^mcp_servers:\s*\{\s*\}\s*(#.*)?$/;
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function readHermesConfig(home = os5.homedir()) {
-  const file = hermesConfigPath(home);
-  if (!fs5.existsSync(file)) return {};
-  try {
-    const parsed = JSON.parse(fs5.readFileSync(file, "utf8"));
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
+function findBlock(lines) {
+  const start = lines.findIndex((line) => SECTION_RE.test(line) || EMPTY_SECTION_RE.test(line));
+  if (start === -1) return null;
+  let end = start + 1;
+  while (end < lines.length && (lines[end].trim() === "" || /^[ \t]/.test(lines[end]))) end += 1;
+  return { start, end };
+}
+function findEntry(lines, block, name) {
+  const entryRe = new RegExp(`^  ${escapeRegExp(name)}:\\s*(#.*)?$`);
+  for (let index = block.start + 1; index < block.end; index += 1) {
+    if (!entryRe.test(lines[index])) continue;
+    let end = index + 1;
+    while (end < block.end && (lines[end].trim() === "" || /^ {3,}/.test(lines[end]))) end += 1;
+    while (end > index + 1 && lines[end - 1].trim() === "") end -= 1;
+    return { start: index, end };
   }
+  return null;
 }
-function writeHermesConfig(home, config) {
+function renderEntry(name, entry) {
+  return [
+    `  ${name}:`,
+    `    command: ${JSON.stringify(entry.command)}`,
+    "    args:",
+    ...entry.args.map((arg) => `      - ${JSON.stringify(arg)}`)
+  ];
+}
+function readConfig2(home) {
+  const file = hermesConfigPath(home);
+  return fs5.existsSync(file) ? fs5.readFileSync(file, "utf8") : "";
+}
+function writeConfig2(home, content) {
   const file = hermesConfigPath(home);
   fs5.mkdirSync(path4.dirname(file), { recursive: true });
-  fs5.writeFileSync(file, `${JSON.stringify(config, null, 2)}
-`);
+  fs5.writeFileSync(file, content);
+}
+function insertEntryInLines(lines, name, entry) {
+  const next = [...lines];
+  while (next.length > 0 && next[next.length - 1].trim() === "") next.pop();
+  const block = findBlock(next);
+  if (!block) {
+    next.push(`${SECTION}:`, ...renderEntry(name, entry));
+    return next;
+  }
+  if (EMPTY_SECTION_RE.test(next[block.start])) {
+    next[block.start] = `${SECTION}:`;
+  }
+  const existing = findEntry(next, block, name);
+  if (existing) {
+    next.splice(existing.start, existing.end - existing.start, ...renderEntry(name, entry));
+    return next;
+  }
+  let insertAt = block.end;
+  while (insertAt > block.start + 1 && next[insertAt - 1].trim() === "") insertAt -= 1;
+  next.splice(insertAt, 0, ...renderEntry(name, entry));
+  return next;
 }
 function registerMcpServer(home, serverName, entry) {
-  const config = readHermesConfig(home);
-  const servers = isRecord(config.mcpServers) ? config.mcpServers : {};
-  servers[serverName] = { command: entry.command, args: [...entry.args] };
-  config.mcpServers = servers;
-  writeHermesConfig(home, config);
+  const content = readConfig2(home);
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  const cleaned = lines.length > 0 && lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
+  const next = insertEntryInLines(cleaned, serverName, entry);
+  writeConfig2(home, `${next.join(eol)}${eol}`);
 }
 function unregisterMcpServer(home, serverName) {
-  const config = readHermesConfig(home);
-  const servers = isRecord(config.mcpServers) ? config.mcpServers : void 0;
-  if (!servers || !(serverName in servers)) return false;
-  delete servers[serverName];
-  config.mcpServers = servers;
-  writeHermesConfig(home, config);
+  const content = readConfig2(home);
+  if (!content) return false;
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  const cleaned = lines.length > 0 && lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
+  const block = findBlock(cleaned);
+  if (!block) return false;
+  const entry = findEntry(cleaned, block, serverName);
+  if (!entry) return false;
+  cleaned.splice(entry.start, entry.end - entry.start);
+  const updatedBlock = findBlock(cleaned);
+  if (updatedBlock && EMPTY_SECTION_RE.test(cleaned[updatedBlock.start]) === false && !cleaned.slice(updatedBlock.start + 1, updatedBlock.end).some((line) => line.trim() !== "")) {
+    cleaned[updatedBlock.start] = `${SECTION}: {}`;
+  }
+  writeConfig2(home, `${cleaned.join(eol)}${eol}`);
   return true;
 }
 
@@ -1119,7 +1172,7 @@ async function loginNode(options = {}) {
 // src/cli.ts
 var distDir = path7.dirname(fileURLToPath(import.meta.url));
 var program = new Command();
-program.name("hermes-p2p").description("Hermes P2P talent network CLI").version(VERSION);
+program.name("hermes-p2p-talent").description("Hermes P2P Talent network CLI").version(VERSION);
 program.command("install").description("Generate keys, install skills and MCP bridge, configure autostart and start the daemon").action(async () => {
   const result = await installNode({ home: os10.homedir(), distDir });
   process.stdout.write(`${JSON.stringify(result, null, 2)}
@@ -1152,7 +1205,7 @@ program.command("login").description("Log in to the Premium billing service (bro
 `
   );
 });
-program.command("export-keys").description("Write a portable backup of the node keys").argument("[output]", "output file", "hermes-p2p-keys-backup.json").action((output) => {
+program.command("export-keys").description("Write a portable backup of the node keys").argument("[output]", "output file", "hermes-p2p-talent-keys-backup.json").action((output) => {
   const result = exportKeys(os10.homedir(), output);
   process.stdout.write(`Keys for ${result.pubkey} backed up to ${result.outputPath}
 `);
@@ -1163,7 +1216,7 @@ program.action(() => {
 try {
   await program.parseAsync();
 } catch (error) {
-  process.stderr.write(`hermes-p2p: ${error instanceof Error ? error.message : String(error)}
+  process.stderr.write(`hermes-p2p-talent: ${error instanceof Error ? error.message : String(error)}
 `);
   process.exitCode = 1;
 }
