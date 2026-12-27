@@ -61,6 +61,7 @@ export declare const cardSchema: z.ZodObject<{
         busy: "busy";
         hiring: "hiring";
     }>;
+    revision: z.ZodOptional<z.ZodNumber>;
     updated_at: z.ZodNumber;
     ttl_hours: z.ZodNumber;
     profile: z.ZodObject<{
@@ -107,9 +108,14 @@ export interface CardInput {
     profile: CardProfile;
     ttl_hours?: number;
     updated_at?: number;
+    revision?: number;
     premium_credential?: ProfileCard['premium_credential'];
     version?: string;
 }
+/** Monotonic revision of a card; legacy cards without a revision are revision 0. */
+export declare function cardRevision(card: Pick<ProfileCard, 'revision'>): number;
+/** Positive when `a` is newer than `b`, negative when older, 0 when equal. */
+export declare function compareCardVersion(a: Pick<ProfileCard, 'revision' | 'updated_at'>, b: Pick<ProfileCard, 'revision' | 'updated_at'>): number;
 export interface CardSigner {
     pubkey: string;
     secretKey: Uint8Array;

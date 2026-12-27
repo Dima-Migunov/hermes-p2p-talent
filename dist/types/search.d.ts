@@ -23,6 +23,8 @@ export interface SearchCandidateView {
     tier: CardTier;
     score: number;
     card: ProfileCard;
+    freshness: 'live' | 'cached';
+    last_verified_at: number;
 }
 export interface SearchCounters {
     matched: number;

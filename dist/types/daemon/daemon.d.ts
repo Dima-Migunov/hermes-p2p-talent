@@ -6,6 +6,10 @@ export interface DaemonOptions {
     socketPath?: string;
     version?: string;
 }
+export interface BlindSyncResult {
+    synced_urls: string[];
+    errors: string[];
+}
 export declare class Daemon {
     readonly home: string;
     readonly socketPath: string;
@@ -32,6 +36,10 @@ export declare class Daemon {
     private cardStore?;
     private profileCard?;
     private readonly cardLeases;
+    private blindSyncPromise?;
+    private blindSyncDirty;
+    private blindSyncTimer?;
+    private blindSyncFailures;
     private readonly peers;
     private readonly pendingCardRequests;
     private readonly pendingDriveKeyRequests;
@@ -50,6 +58,9 @@ export declare class Daemon {
     private handleUnfollowPeer;
     private handleGetFeedUpdates;
     private handleConnectBlindPeer;
+    private scheduleBlindPeerRetry;
+    private triggerBlindPeerSync;
+    private syncBlindPeersIfConfigured;
     private syncBlindPeerInbox;
     private handleInboxGet;
     private handleInboxSend;

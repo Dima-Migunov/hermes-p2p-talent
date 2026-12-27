@@ -25,6 +25,7 @@ export interface LoginResult extends LoginEntitlement {
 export declare function billingUrlFor(home?: string, env?: NodeJS.ProcessEnv): string;
 export declare function trustedIssuerPubkeysFor(home?: string, env?: NodeJS.ProcessEnv): string[];
 export declare function setMetaValue(db: Db, key: string, value: string, masterKey?: Buffer): void;
+export declare function deleteMetaValue(db: Db, key: string): void;
 export declare function getMetaValue(db: Db, key: string, masterKey?: Buffer): string | undefined;
 export declare function storeEntitlement(db: Db, entitlement: LoginEntitlement, masterKey: Buffer): void;
 export declare function parseStoredEntitlement(db: Db, masterKey: Buffer): LoginEntitlement | null;

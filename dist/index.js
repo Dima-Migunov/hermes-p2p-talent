@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.2" : "0.0.0-dev";
+var VERSION = true ? "0.1.3" : "0.0.0-dev";
 
 // src/crypto/canonical.ts
 function canonicalJson(value) {
@@ -266,6 +266,7 @@ var cardSchema = z2.object({
   entity_type: entityTypeSchema,
   tier: tierSchema,
   status: statusSchema,
+  revision: z2.number().int().nonnegative().optional(),
   updated_at: z2.number().int().nonnegative(),
   ttl_hours: z2.number().positive(),
   profile: profileSchema,
@@ -289,6 +290,14 @@ function assertCardSize(card) {
   }
   return bytes;
 }
+function cardRevision(card) {
+  return card.revision ?? 0;
+}
+function compareCardVersion(a, b) {
+  const revisionDiff = cardRevision(a) - cardRevision(b);
+  if (revisionDiff !== 0) return revisionDiff;
+  return a.updated_at - b.updated_at;
+}
 function buildSignedCard(input, signer, nowSeconds = Math.floor(Date.now() / 1e3)) {
   const tier = input.tier ?? "free";
   const limits = validateTagLimits(tier, input.profile.skills);
@@ -303,6 +312,7 @@ function buildSignedCard(input, signer, nowSeconds = Math.floor(Date.now() / 1e3
     entity_type: input.entity_type,
     tier,
     status: input.status,
+    revision: input.revision ?? 1,
     updated_at: input.updated_at ?? nowSeconds,
     ttl_hours: input.ttl_hours ?? DEFAULT_TTL_HOURS,
     profile: { ...input.profile, skills: limits.skills }
@@ -840,6 +850,8 @@ var CardCache = class {
   db;
   now;
   upsert(card, verifiedAt = this.now()) {
+    const existing = this.get(card.pubkey);
+    if (existing && compareCardVersion(card, existing.card) < 0) return existing;
     const expiresAt = verifiedAt + card.ttl_hours * 60 * 60 * 1e3;
     this.db.prepare(
       `INSERT INTO cards (pubkey, card_json, tier, status, verified_at, expires_at, stale)
@@ -1858,9 +1870,12 @@ var SearchFunnel = class {
     if (!verified.valid) {
       return { accepted: false, reason: verified.reason, candidatesUpdated: 0 };
     }
-    const card = verified.card;
     const now = this.now();
-    this.options.cards.upsert(card, now);
+    const cached = this.options.cards.upsert(verified.card, now);
+    if (cached.stale || compareCardVersion(verified.card, cached.card) < 0) {
+      return { accepted: true, candidatesUpdated: 0 };
+    }
+    const card = cached.card;
     const rows = this.options.db.prepare("SELECT * FROM searches WHERE stopped_at IS NULL").all();
     let candidatesUpdated = 0;
     for (const row of rows) {
@@ -1899,23 +1914,53 @@ var SearchFunnel = class {
         stale += 1;
         continue;
       }
-      if (this.options.cards.isExpired(cached, this.now())) {
-        if (this.options.revalidateCard) {
-          cached = await this.options.cards.revalidate(candidate.pubkey, this.options.revalidateCard) ?? cached;
+      let live = false;
+      if (this.options.revalidateCard) {
+        let fresh2;
+        try {
+          fresh2 = await this.options.revalidateCard(candidate.pubkey);
+        } catch {
+          fresh2 = null;
         }
-        if (cached.stale || this.options.cards.isExpired(cached, this.now())) {
+        if (fresh2) {
+          const verified = verifyCard(fresh2, {
+            expectedPubkey: candidate.pubkey,
+            trustedIssuerPubkeys: this.options.trustedIssuerPubkeys ?? [],
+            nowSeconds: Math.floor(this.now() / 1e3)
+          });
+          if (verified.valid) {
+            cached = this.options.cards.upsert(verified.card, this.now());
+            live = compareCardVersion(cached.card, verified.card) >= 0;
+          }
+        }
+      }
+      if (!live) {
+        if (this.options.cards.isExpired(cached, this.now())) {
+          if (this.options.revalidateCard) {
+            this.options.cards.markStale(candidate.pubkey);
+          }
           stale += 1;
           continue;
         }
       }
       const evaluation = this.evaluate(session, cached.card);
-      if (!evaluation.matched) continue;
+      if (!evaluation.matched) {
+        if (live) {
+          this.options.db.prepare("UPDATE search_candidates SET matched = 0, score = 0 WHERE search_id = ? AND pubkey = ?").run(searchId, candidate.pubkey);
+        }
+        continue;
+      }
+      if (live && (evaluation.score !== candidate.score || candidate.matched !== 1)) {
+        this.options.db.prepare("UPDATE search_candidates SET matched = 1, score = ? WHERE search_id = ? AND pubkey = ?").run(evaluation.score, searchId, candidate.pubkey);
+      }
       visible.push({
         pubkey: cached.pubkey,
         tier: cached.card.tier,
         score: evaluation.score,
         card: cached.card,
-        reported: candidate.reported === 1
+        reported: candidate.reported === 1,
+        freshness: live ? "live" : "cached",
+        last_verified_at: cached.verifiedAt
       });
     }
     visible.sort(
@@ -1950,7 +1995,9 @@ var SearchFunnel = class {
         pubkey: candidate.pubkey,
         tier: candidate.tier,
         score: candidate.score,
-        card: candidate.card
+        card: candidate.card,
+        freshness: candidate.freshness,
+        last_verified_at: candidate.last_verified_at
       }))
     };
   }
@@ -3020,6 +3067,9 @@ function setMetaValue(db, key, value, masterKey) {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(key, stored);
 }
+function deleteMetaValue(db, key) {
+  db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+}
 function getMetaValue(db, key, masterKey) {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
   if (!row) return void 0;
@@ -3774,6 +3824,10 @@ var Daemon = class {
   cardStore;
   profileCard;
   cardLeases = /* @__PURE__ */ new Map();
+  blindSyncPromise;
+  blindSyncDirty = false;
+  blindSyncTimer;
+  blindSyncFailures = 0;
   peers = /* @__PURE__ */ new Map();
   pendingCardRequests = /* @__PURE__ */ new Map();
   pendingDriveKeyRequests = /* @__PURE__ */ new Map();
@@ -3829,11 +3883,18 @@ var Daemon = class {
       void this.syncBlindPeerInbox().catch(() => {
       });
     }
+    if (getMetaValue(this.db, "blind_sync_pending") === "1") {
+      this.scheduleBlindPeerRetry();
+    }
   }
   async stop() {
     if (!this.started) return;
     this.started = false;
     this.networkPromise = void 0;
+    if (this.blindSyncTimer) {
+      clearTimeout(this.blindSyncTimer);
+      this.blindSyncTimer = void 0;
+    }
     this.searchFunnel?.shutdown();
     this.searchFunnel = void 0;
     await this.subscriptionService?.close().catch(() => {
@@ -4045,7 +4106,94 @@ var Daemon = class {
       db: this.db,
       nonceStore: this.nonceStore
     });
+    deleteMetaValue(this.db, "blind_sync_pending");
+    this.blindSyncFailures = 0;
     return { blind_peers: blindPeers, uploads, inbox_received: inbox.received };
+  }
+  scheduleBlindPeerRetry() {
+    if (this.blindSyncTimer) return;
+    const delay = Math.min(6e4, 5e3 * 2 ** Math.min(this.blindSyncFailures, 4));
+    this.blindSyncFailures += 1;
+    this.blindSyncTimer = setTimeout(() => {
+      this.blindSyncTimer = void 0;
+      void this.triggerBlindPeerSync().catch(() => {
+      });
+    }, delay);
+    this.blindSyncTimer.unref?.();
+  }
+  triggerBlindPeerSync() {
+    this.blindSyncDirty = true;
+    if (!this.blindSyncPromise) {
+      this.blindSyncPromise = (async () => {
+        let result = null;
+        while (this.blindSyncDirty) {
+          this.blindSyncDirty = false;
+          result = await this.syncBlindPeersIfConfigured();
+        }
+        return result;
+      })().finally(() => {
+        this.blindSyncPromise = void 0;
+      });
+    }
+    return this.blindSyncPromise;
+  }
+  async syncBlindPeersIfConfigured() {
+    const stored = parseStoredEntitlement(this.db, this.masterKey);
+    if (!stored || stored.blind_peers.length === 0) return null;
+    const verification = verifyPremiumCredential(stored.premium_credential, {
+      trustedIssuerPubkeys: this.trustedIssuerPubkeys,
+      holderPubkey: this.identity.pubkey
+    });
+    if (!verification.valid) return null;
+    let card;
+    let portfolio;
+    try {
+      await this.ensureNetwork();
+      card = await this.getOwnCard();
+      if (this.portfolioDrive && this.portfolioEncryptionKey && this.portfolioDriveKey) {
+        portfolio = {
+          drive: this.portfolioDrive,
+          encryptionKey: this.portfolioEncryptionKey,
+          driveKey: this.portfolioDriveKey
+        };
+      }
+    } catch (error) {
+      setMetaValue(this.db, "blind_sync_pending", "1");
+      this.scheduleBlindPeerRetry();
+      return {
+        synced_urls: [],
+        errors: [error instanceof Error ? error.message : String(error)]
+      };
+    }
+    const holder = {
+      pubkey: this.identity.pubkey,
+      publicKey: this.identity.publicKey,
+      secretKey: this.identity.secretKey
+    };
+    const synced = [];
+    const errors = [];
+    for (const url of stored.blind_peers) {
+      try {
+        await connectBlindPeer({
+          url,
+          holder,
+          credential: verification.credential,
+          card,
+          portfolio
+        });
+        synced.push(url);
+      } catch (error) {
+        errors.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (errors.length > 0) {
+      setMetaValue(this.db, "blind_sync_pending", "1");
+      this.scheduleBlindPeerRetry();
+    } else {
+      deleteMetaValue(this.db, "blind_sync_pending");
+      this.blindSyncFailures = 0;
+    }
+    return { synced_urls: synced, errors };
   }
   async syncBlindPeerInbox() {
     const stored = parseStoredEntitlement(this.db, this.masterKey);
@@ -4153,7 +4301,8 @@ var Daemon = class {
       files
     );
     this.announcePortfolioDrive();
-    return result;
+    const blindSync = await this.triggerBlindPeerSync();
+    return blindSync ? { ...result, blind_peer_sync: blindSync } : result;
   }
   async handlePublishCard(params) {
     const { profile_data } = toolInputSchema(
@@ -4174,13 +4323,20 @@ var Daemon = class {
         premiumCredential = verified.credential;
       }
     }
+    const previous = await this.getOwnCard();
+    const nowSeconds = Math.floor(Date.now() / 1e3);
+    const updatedAt = Math.max(
+      profile_data.updated_at ?? nowSeconds,
+      (previous?.updated_at ?? 0) + 1
+    );
     const input = {
       drive_key: driveKey,
       entity_type: profile_data.entity_type ?? "individual",
       tier,
       status: profile_data.status ?? "available",
       ttl_hours: profile_data.ttl_hours,
-      updated_at: profile_data.updated_at,
+      updated_at: updatedAt,
+      revision: (previous?.revision ?? 0) + 1,
       version: profile_data.version,
       premium_credential: premiumCredential,
       profile: {
@@ -4219,7 +4375,14 @@ var Daemon = class {
     for (const peer of this.peers.values()) {
       this.sendAppMessage(peer, { type: "cards", own_card: card });
     }
-    return { pubkey: this.identity.pubkey, drive_key: driveKey, card, topics };
+    const blindSync = await this.triggerBlindPeerSync();
+    return {
+      pubkey: this.identity.pubkey,
+      drive_key: driveKey,
+      card,
+      topics,
+      ...blindSync ? { blind_peer_sync: blindSync } : {}
+    };
   }
   announcePortfolioDrive() {
     if (this.portfolioDiscovery || !this.swarm || !this.portfolioDrive) return;
@@ -4579,10 +4742,12 @@ export {
   buildSignedCard,
   canonicalJson,
   cardBeeDir,
+  cardRevision,
   cardSchema,
   cardSigningPayload,
   cardSizeBytes,
   clearRuntimeMasterKey,
+  compareCardVersion,
   configPath,
   connectBlindPeer,
   containsContactDetails,
@@ -4598,6 +4763,7 @@ export {
   decryptString,
   defaultBootstrapNodes,
   defaultOpenBrowser,
+  deleteMetaValue,
   ed25519PublicKeyToCurve25519,
   ed25519SecretKeyToCurve25519,
   encodeFetchedFile,

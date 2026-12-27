@@ -1155,7 +1155,7 @@ var SKILL_FILES = [
 ];
 
 // src/version.ts
-var VERSION = true ? "0.1.2" : "0.0.0-dev";
+var VERSION = true ? "0.1.3" : "0.0.0-dev";
 
 // src/install/hermes-config.ts
 import fs7 from "node:fs";
