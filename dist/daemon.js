@@ -3,7 +3,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.4" : "0.0.0-dev";
+var VERSION = true ? "0.1.5" : "0.0.0-dev";
 
 // src/daemon/daemon.ts
 import crypto8 from "node:crypto";
@@ -2950,6 +2950,11 @@ var TOOL_DEFINITIONS = [
     shape: {}
   },
   {
+    name: "get_profile",
+    description: "Return the node's own published profile card and portfolio file list (optionally with file contents).",
+    shape: { include_content: z4.boolean().optional() }
+  },
+  {
     name: "publish_card",
     description: "Build and sign the node profile card, store it in Hyperbee and announce it in skill topics.",
     shape: { profile_data: profileDataSchema }
@@ -3058,6 +3063,7 @@ var Daemon = class {
   interviewService;
   trustedIssuerPubkeys = [];
   // Lazy network/runtime state.
+  storagePromise;
   networkPromise;
   corestore;
   swarm;
@@ -3239,6 +3245,7 @@ var Daemon = class {
   }
   registerHandlers(rpc) {
     rpc.handle("node_status", () => this.nodeStatus());
+    rpc.handle("get_profile", (params) => this.handleGetProfile(params));
     rpc.handle("search_start", (params) => this.handleSearchStart(params));
     rpc.handle("search_status", (params) => this.handleSearchStatus(params));
     rpc.handle("search_stop", (params) => this.handleSearchStop(params));
@@ -3256,10 +3263,50 @@ var Daemon = class {
     rpc.handle("unfollow_peer", (params) => this.handleUnfollowPeer(params));
     rpc.handle("get_feed_updates", (params) => this.handleGetFeedUpdates(params));
   }
+  async handleGetProfile(params) {
+    const { include_content } = toolInputSchema(
+      "get_profile"
+    ).parse(params);
+    await this.ensureStorage();
+    const card = await this.getOwnCard();
+    const files = [];
+    if (this.portfolioDrive) {
+      const paths = [];
+      for await (const entry of this.portfolioDrive.list("/")) {
+        if (typeof entry.key === "string") paths.push(entry.key);
+      }
+      paths.sort();
+      for (const filePath of paths) {
+        const entry = await this.portfolioDrive.entry(filePath);
+        const metadata = entry?.value.metadata;
+        const size = entry?.value.blob?.byteLength ?? 0;
+        const item = {
+          path: filePath,
+          size,
+          ...typeof metadata?.published_at === "number" ? { published_at: metadata.published_at } : {}
+        };
+        if (include_content === true) {
+          const data = await this.portfolioDrive.get(filePath);
+          if (data) {
+            const encoded = encodeFetchedFile(filePath, data);
+            item.content = encoded.content;
+            item.encoding = encoded.encoding;
+          }
+        }
+        files.push(item);
+      }
+    }
+    return {
+      pubkey: this.identity.pubkey,
+      card: card ?? null,
+      drive_key: this.portfolioDriveKey ?? null,
+      files
+    };
+  }
   async handleFetchPortfolio(params) {
     const { target_drive_key, paths } = toolInputSchema("fetch_portfolio").parse(params);
     await this.ensureNetwork();
-    const encryptionKey = await this.ensureDriveKey(target_drive_key);
+    const encryptionKey = target_drive_key === this.portfolioDriveKey && this.portfolioEncryptionKey ? this.portfolioEncryptionKey.toString("hex") : await this.ensureDriveKey(target_drive_key);
     if (!encryptionKey) {
       throw new Error("drive encryption key is not available; the author must be online and connected");
     }
@@ -3638,6 +3685,27 @@ var Daemon = class {
       client: true
     });
   }
+  ensureStorage() {
+    if (!this.storagePromise) {
+      this.storagePromise = this.setupStorage().catch((error) => {
+        this.storagePromise = void 0;
+        throw error;
+      });
+    }
+    return this.storagePromise;
+  }
+  async setupStorage() {
+    fs8.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
+    const store = new Corestore4(publicDriveDir(this.home));
+    await store.ready();
+    this.corestore = store;
+    const encryptionKey = loadOrCreatePortfolioEncryptionKey(this.home);
+    this.portfolioEncryptionKey = encryptionKey;
+    const drive = new Hyperdrive4(store.session(), { encryptionKey });
+    await drive.ready();
+    this.portfolioDrive = drive;
+    this.portfolioDriveKey = drive.key.toString("hex");
+  }
   ensureNetwork() {
     if (!this.networkPromise) {
       this.networkPromise = this.setupNetwork().catch((error) => {
@@ -3657,16 +3725,8 @@ var Daemon = class {
       host,
       port
     }));
-    fs8.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
-    const store = new Corestore4(publicDriveDir(this.home));
-    await store.ready();
-    this.corestore = store;
-    const encryptionKey = loadOrCreatePortfolioEncryptionKey(this.home);
-    this.portfolioEncryptionKey = encryptionKey;
-    const drive = new Hyperdrive4(store.session(), { encryptionKey });
-    await drive.ready();
-    this.portfolioDrive = drive;
-    this.portfolioDriveKey = drive.key.toString("hex");
+    await this.ensureStorage();
+    const store = this.corestore;
     const swarm = new Hyperswarm({
       keyPair: { publicKey: this.identity.publicKey, secretKey: this.identity.secretKey },
       bootstrap

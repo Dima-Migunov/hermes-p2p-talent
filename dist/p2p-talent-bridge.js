@@ -36892,6 +36892,11 @@ var TOOL_DEFINITIONS = [
     shape: {}
   },
   {
+    name: "get_profile",
+    description: "Return the node's own published profile card and portfolio file list (optionally with file contents).",
+    shape: { include_content: external_exports.boolean().optional() }
+  },
+  {
     name: "publish_card",
     description: "Build and sign the node profile card, store it in Hyperbee and announce it in skill topics.",
     shape: { profile_data: profileDataSchema }
@@ -36969,7 +36974,7 @@ var TOOL_DEFINITIONS = [
 var TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 // src/version.ts
-var VERSION = true ? "0.1.4" : "0.0.0-dev";
+var VERSION = true ? "0.1.5" : "0.0.0-dev";
 
 // src/bridge/server.ts
 function createBridgeServer(options = {}) {

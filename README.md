@@ -26,7 +26,7 @@ Install the P2P Talent MCP for Hermes Agent: run `npm i -g hermes-p2p-talent@lat
 
 ## Creating a profile
 
-Ask Hermes Agent to create or update your profile (`profile-builder` skill). When describing your profile you can include links to GitHub, LinkedIn and other resources useful for the profile — personal website, portfolio, publications, talks, case studies, demo videos. Include them in the profile summary, `experience.json`, or portfolio files (`posts/`, `showcase/`).
+Ask Hermes Agent to show your profile ("show my profile" → `get_profile`) or create/update it (`profile-builder` skill). When describing your profile you can include links to GitHub, LinkedIn and other resources useful for the profile — personal website, portfolio, publications, talks, case studies, demo videos. Include them in the profile summary, `experience.json`, or portfolio files (`posts/`, `showcase/`).
 
 ## CLI usage
 
@@ -63,7 +63,7 @@ hermes-p2p-talent import-backup <file>
 
 ## MCP tools (`p2p-talent-bridge`)
 
-`node_status`, `publish_card`, `sync_portfolio_drive`, `search_start`, `search_status`, `search_stop`, `fetch_portfolio`, `follow_peer`, `unfollow_peer`, `get_feed_updates`, `interview_open`, `interview_send`, `interview_poll`, `inbox_get`, `connect_blind_peer`.
+`node_status`, `get_profile`, `publish_card`, `sync_portfolio_drive`, `search_start`, `search_status`, `search_stop`, `fetch_portfolio`, `follow_peer`, `unfollow_peer`, `get_feed_updates`, `interview_open`, `interview_send`, `interview_poll`, `inbox_get`, `connect_blind_peer`.
 
 ## Threat model
 

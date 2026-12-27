@@ -23,6 +23,7 @@ export declare class Daemon {
     private nonceStore?;
     private interviewService?;
     private trustedIssuerPubkeys;
+    private storagePromise?;
     private networkPromise?;
     private corestore?;
     private swarm?;
@@ -53,6 +54,7 @@ export declare class Daemon {
     private loadTrustedIssuerPubkeys;
     private getStoredPremiumCredential;
     private registerHandlers;
+    private handleGetProfile;
     private handleFetchPortfolio;
     private handleFollowPeer;
     private handleUnfollowPeer;
@@ -76,6 +78,8 @@ export declare class Daemon {
     private handleSyncPortfolioDrive;
     private handlePublishCard;
     private announcePortfolioDrive;
+    private ensureStorage;
+    private setupStorage;
     private ensureNetwork;
     private setupNetwork;
     private ensureDriveKey;
