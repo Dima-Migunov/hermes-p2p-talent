@@ -10,5 +10,6 @@ export interface UpdateResult {
     previousPid: number | null;
     newPid: number | null;
     daemonRestarted: boolean;
+    artifactsUpdated: boolean;
 }
 export declare function updateNode(options?: UpdateOptions): Promise<UpdateResult>;

@@ -46,7 +46,7 @@ hermes-p2p-talent import-backup <file>
 
 - `hermes-p2p-talent install` — generate keys, copy skills, register the MCP bridge, write bootstrap config, install autostart and start the daemon. The node keystore is encrypted; when no OS keyring or systemd-creds wrapper is available, provide a passphrase via prompt, `--passphrase-stdin`, or `HERMES_P2P_PASSPHRASE`.
 - `hermes-p2p-talent uninstall` — stops the daemon and removes autostart, MCP registration and skills. Node data in `~/.hermes-p2p/` (keys, portfolio drive, `state.sqlite`) is kept unless `--purge` is passed.
-- `hermes-p2p-talent update` — updates the npm package and restarts the daemon.
+- `hermes-p2p-talent update` — updates the npm package, refreshes the installed bridge, skills and Hermes config registration, and restarts the daemon.
 - `hermes-p2p-talent unlock` — unlocks the encrypted keystore with a passphrase, stores an OS keyring/systemd-creds wrapper when available and caches the master key in the runtime directory for the daemon.
 - `hermes-p2p-talent login` — opens browser authentication on the billing domain and stores the Premium credential, subscription token and Blind Peer access. On headless machines set `HERMES_P2P_TOKEN` (or pass `--token <token>`) to log in without a browser.
 - `hermes-p2p-talent export-keys [output]` — writes a passphrase-encrypted portable backup of the node keys (default `hermes-p2p-talent-keys-backup.json`). The backup passphrase comes from prompt, `--backup-passphrase-stdin`, or `HERMES_P2P_BACKUP_PASSPHRASE`.

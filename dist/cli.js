@@ -5,7 +5,7 @@ const require = __createRequire(import.meta.url);
 // src/cli.ts
 import { Command } from "commander";
 import os11 from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/backup.ts
@@ -1155,7 +1155,7 @@ var SKILL_FILES = [
 ];
 
 // src/version.ts
-var VERSION = true ? "0.1.3" : "0.0.0-dev";
+var VERSION = true ? "0.1.4" : "0.0.0-dev";
 
 // src/install/hermes-config.ts
 import fs7 from "node:fs";
@@ -1385,6 +1385,7 @@ async function uninstallNode(options = {}) {
 import { spawnSync as spawnSync3 } from "node:child_process";
 import fs10 from "node:fs";
 import os9 from "node:os";
+import path8 from "node:path";
 function defaultPackageManagerUpdate() {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const result = spawnSync3(npm, ["install", "-g", "hermes-p2p-talent@latest"], { stdio: "inherit" });
@@ -1399,6 +1400,12 @@ async function updateNode(options = {}) {
   const managedByService = previousPid !== null && isManagedByAutostart(previousPid);
   if (options.runPackageManager) await options.runPackageManager();
   else defaultPackageManagerUpdate();
+  const distDir2 = meta?.distDir ?? (daemonEntry ? path8.dirname(daemonEntry) : void 0);
+  let artifactsUpdated = false;
+  if (distDir2 && fs10.existsSync(path8.join(distDir2, "daemon.js"))) {
+    await installNode({ home, distDir: distDir2, startDaemon: false });
+    artifactsUpdated = true;
+  }
   let daemonRestarted = false;
   let newPid = null;
   if (wasRunning) {
@@ -1413,7 +1420,14 @@ async function updateNode(options = {}) {
     newPid = readDaemonPid(home);
     daemonRestarted = true;
   }
-  return { packageManagerRan: true, wasRunning, previousPid, newPid, daemonRestarted };
+  return {
+    packageManagerRan: true,
+    wasRunning,
+    previousPid,
+    newPid,
+    daemonRestarted,
+    artifactsUpdated
+  };
 }
 
 // src/login.ts
@@ -1470,7 +1484,7 @@ function verifyPremiumCredential(raw, options) {
 // src/db/database.ts
 import Database from "better-sqlite3";
 import fs11 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 var MIGRATIONS = [
   {
     version: 1,
@@ -1575,7 +1589,7 @@ function migrate(db) {
   }
 }
 function openDatabase(file) {
-  if (file !== ":memory:") fs11.mkdirSync(path8.dirname(file), { recursive: true });
+  if (file !== ":memory:") fs11.mkdirSync(path9.dirname(file), { recursive: true });
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
@@ -1911,7 +1925,7 @@ async function unlockMasterKey(home, options = {}) {
 }
 
 // src/cli.ts
-var distDir = path9.dirname(fileURLToPath(import.meta.url));
+var distDir = path10.dirname(fileURLToPath(import.meta.url));
 var program = new Command();
 program.name("hermes-p2p-talent").description("Hermes P2P Talent network CLI").version(VERSION);
 async function backupPassphrase(stdin, confirm = true) {
