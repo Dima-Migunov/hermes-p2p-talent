@@ -26,7 +26,7 @@ Install the P2P Talent MCP for Hermes Agent: run `npm i -g hermes-p2p-talent@lat
 
 ## Creating a profile
 
-Ask Hermes Agent to show your profile ("show my profile" → `get_profile`) or create/update it (`profile-builder` skill). When describing your profile you can include links to GitHub, LinkedIn and other resources useful for the profile — personal website, portfolio, publications, talks, case studies, demo videos. Include them in the profile summary, `experience.json`, or portfolio files (`posts/`, `showcase/`).
+Ask Hermes Agent to show ("show my profile" → `get_profile`), improve ("improve my profile" → audit + diff + confirmation), or create/update your profile (`profile-builder` skill). When describing your profile you can include links to GitHub, LinkedIn and other resources useful for the profile — personal website, portfolio, publications, talks, case studies, demo videos. Include them in the profile summary, `experience.json`, or portfolio files (`posts/`, `showcase/`).
 
 ## CLI usage
 
