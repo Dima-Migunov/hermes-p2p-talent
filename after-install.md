@@ -27,4 +27,6 @@ Print a ready-to-paste stdio configuration and add it to the agent's MCP setting
 mcp-p2p-talent mcp-config
 ```
 
-The printed command starts `p2p-talent-bridge` and connects to the local daemon.
+The printed command starts `p2p-talent-bridge` and connects to the local daemon. `mcp-p2p-talent mcp-config` honors user parameters: the `mcp` section of `~/.mcp-p2p-talent/config.json` (`command`, `args`, `env`) and the `MCP_P2P_TALENT_MCP_COMMAND`, `MCP_P2P_TALENT_MCP_ARGS`, and `MCP_P2P_TALENT_MCP_ENV` environment variables override the defaults.
+
+The embedded dashboard uses the same pattern: `dashboard.host`, `dashboard.port`, and `dashboard.url` in `~/.mcp-p2p-talent/config.json`, the `MCP_P2P_TALENT_DASHBOARD_HOST`, `MCP_P2P_TALENT_DASHBOARD_PORT`, and `MCP_P2P_TALENT_DASHBOARD_URL` environment variables, and `--dashboard-host`, `--dashboard-port`, and `--dashboard-url` on `mcp-p2p-talent install` configure it. See `README.md` for the full table, the VPS example, and the public-bind security warning; the dashboard token is stored in `~/.mcp-p2p-talent/dashboard.token`.

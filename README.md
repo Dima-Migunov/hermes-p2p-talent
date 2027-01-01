@@ -43,6 +43,98 @@ mcp-p2p-talent mcp-config
 
 The command prints the Node.js binary running the CLI and the absolute path of the bundled `p2p-talent-bridge.js` resolved from the CLI installation, so it works even when an agent spawns MCP servers with a minimal `PATH`. The npm package also exposes `p2p-talent-bridge` as a bin (`dist/p2p-talent-bridge.js`); the bridge bundles its MCP SDK dependency and runs without `node_modules`.
 
+### Configuration parameters
+
+Each parameter is resolved per field from environment variables, then the matching `config.json` section, then built-in defaults, in that order of precedence. The `mcp` fields configure the `p2p-talent-bridge` entry printed by `mcp-p2p-talent mcp-config`; the `dashboard` fields configure the embedded browser dashboard served by the daemon; the `daemon` field points the daemon, CLI commands and `p2p-talent-bridge` at the local daemon socket.
+
+Changeable parameters:
+
+| Parameter | `config.json` key | Environment variable | `install` flag | Default |
+| --- | --- | --- | --- | --- |
+| Command | `mcp.command` | `MCP_P2P_TALENT_MCP_COMMAND` | `--mcp-command <command>` | Node.js binary running the CLI |
+| Arguments | `mcp.args` | `MCP_P2P_TALENT_MCP_ARGS` (JSON array of strings) | `--mcp-arg <arg>` (repeatable) | `[<install dir>/dist/p2p-talent-bridge.js]` |
+| Environment | `mcp.env` | `MCP_P2P_TALENT_MCP_ENV` (JSON object of string values) | `--mcp-env <KEY=VALUE>` (repeatable) | not set (`env` is omitted from the printed entry) |
+| Dashboard host | `dashboard.host` | `MCP_P2P_TALENT_DASHBOARD_HOST` | `--dashboard-host <host>` | `127.0.0.1` |
+| Dashboard port | `dashboard.port` | `MCP_P2P_TALENT_DASHBOARD_PORT` | `--dashboard-port <port>` | `0` (ephemeral port) |
+| Dashboard URL | `dashboard.url` | `MCP_P2P_TALENT_DASHBOARD_URL` | `--dashboard-url <url>` | not set (reports the bound endpoint URL) |
+| Daemon socket | `daemon.socket` | `MCP_P2P_TALENT_DAEMON_SOCKET` | `--daemon-socket <path>` | `~/.mcp-p2p-talent/daemon.sock` (Windows named pipe) |
+
+- Overriding `args` replaces the whole list, so include the bridge path that your command needs; an explicit empty `args` array is preserved.
+- `env` is printed only when the map is non-empty.
+- Each field is optional and replaced as a whole; values are strings passed verbatim with no interpretation of addresses or ports.
+- Dashboard host and URL must be non-empty strings; the port must be an integer between `0` and `65535`. Dashboard environment values are plain strings (unlike JSON `mcp` values) and override the `config.json` value on daemon startup; malformed values fail with an error naming the field or variable.
+- Binding the dashboard to a non-loopback host (for example `0.0.0.0`) is an explicit opt-in; the bearer token stays required on every route for every interface.
+- `daemon.socket` must be a non-empty string; it is the local socket path used by the daemon, CLI commands and `p2p-talent-bridge`. `MCP_P2P_TALENT_DAEMON_SOCKET` overrides `daemon.socket` for the process resolving it (daemon startup, CLI, bridge). Malformed values fail with an error naming `daemon.socket` or `MCP_P2P_TALENT_DAEMON_SOCKET`.
+
+Example `config.json`:
+
+```json
+{
+  "mcp": {
+    "command": "/custom/node",
+    "args": ["--extra-arg", "/custom/path/p2p-talent-bridge.js"],
+    "env": {
+      "FOO": "bar",
+      "LISTEN_ADDR": "127.0.0.1:9000"
+    }
+  }
+}
+```
+
+Environment variables override the matching config field; their values are JSON:
+
+```sh
+MCP_P2P_TALENT_MCP_COMMAND=/custom/node \
+MCP_P2P_TALENT_MCP_ARGS='["--extra-arg","/custom/path/p2p-talent-bridge.js"]' \
+MCP_P2P_TALENT_MCP_ENV='{"FOO":"bar","LISTEN_ADDR":"127.0.0.1:9000"}' \
+mcp-p2p-talent mcp-config
+```
+
+Invalid shapes (empty `command`, non-array `args`, non-string `env` value, malformed JSON) exit non-zero with an error naming the field or variable.
+
+`mcp-p2p-talent install` can persist these parameters in `config.json`:
+
+```sh
+mcp-p2p-talent install \
+  --mcp-command /custom/node \
+  --mcp-arg --extra-arg \
+  --mcp-arg /custom/path/p2p-talent-bridge.js \
+  --mcp-env FOO=bar \
+  --mcp-env LISTEN_ADDR=127.0.0.1:9000
+```
+
+`--mcp-command <command>` sets `mcp.command`, repeatable `--mcp-arg <arg>` builds `mcp.args`, and repeatable `--mcp-env <KEY=VALUE>` adds entries to `mcp.env`. Only the fields provided are replaced; re-running `install` without these flags leaves existing `mcp` parameters unchanged. Malformed flags (`--mcp-env` without `=` or with an empty key, empty `--mcp-command`) exit non-zero before any install side effects.
+
+The dashboard settings are saved the same way:
+
+```sh
+mcp-p2p-talent install --dashboard-host 0.0.0.0 --dashboard-port 8123 --dashboard-url http://<vps-ip>:8123
+```
+
+`--dashboard-host <host>` sets `dashboard.host`, `--dashboard-port <port>` sets `dashboard.port`, and `--dashboard-url <url>` sets `dashboard.url`. Only provided fields are replaced, and re-running `install` without these flags leaves existing `dashboard` settings unchanged. Malformed flags (empty host or URL, non-integer or out-of-range port) exit non-zero before any install side effects. When the daemon starts, `mcp-p2p-talent install` reports the dashboard URL in its result (`dashboardUrl`) and next steps (`Dashboard: <url>`); with no dashboard settings it reports the loopback bound endpoint.
+
+Simple VPS scenario: bind the dashboard on a public interface on port `8123`, advertise `http://<vps-ip>:8123`, then open the reported URL in a browser and paste the token from `~/.mcp-p2p-talent/dashboard.token`. Prefer an HTTPS reverse proxy in front of the dashboard and expose the port only through a firewall rule you intend; plain HTTP carries the bearer token in clear text.
+
+For reference, a `config.json` dashboard section looks like:
+
+```json
+{
+  "dashboard": {
+    "host": "0.0.0.0",
+    "port": 8123,
+    "url": "http://203.0.113.10:8123"
+  }
+}
+```
+
+The daemon socket path is saved with `--daemon-socket <path>`:
+
+```sh
+mcp-p2p-talent install --daemon-socket /run/user/1000/mcp-p2p-talent.sock
+```
+
+`--daemon-socket <path>` sets `daemon.socket`. Only the provided field is replaced: re-running `install` without this flag leaves `daemon.socket` unchanged, and an empty value exits non-zero before any install side effects.
+
 ### Portable Agent Plugins v1 package
 
 The exported repository `Dima-Migunov/mcp-p2p-talent` is a portable Agent Plugins v1 package rooted at:
@@ -80,6 +172,9 @@ Both `mcp-p2p-talent` and `hp2p` resolve to the same CLI.
 
 ```sh
 mcp-p2p-talent install
+mcp-p2p-talent install --mcp-command /custom/node --mcp-arg --extra-arg --mcp-env FOO=bar
+mcp-p2p-talent install --dashboard-host 0.0.0.0 --dashboard-port 8123 --dashboard-url http://<vps-ip>:8123
+mcp-p2p-talent install --daemon-socket /run/user/1000/mcp-p2p-talent.sock
 mcp-p2p-talent uninstall
 mcp-p2p-talent uninstall --purge
 mcp-p2p-talent update
@@ -99,10 +194,10 @@ mcp-p2p-talent consent deny <session_id> [--json]
 mcp-p2p-talent watch [--json]
 ```
 
-- `mcp-p2p-talent install` — generate keys, write bootstrap config, install autostart and start the daemon. Agent-side setup is handled by the agent itself (see Connect an agent). The node keystore is encrypted; when no OS keyring or systemd-creds wrapper is available, provide a passphrase via prompt, `--passphrase-stdin`, or `MCP_P2P_TALENT_PASSPHRASE`. The command prints the next steps for connecting an agent.
+- `mcp-p2p-talent install` — generate keys, write bootstrap config, install autostart and start the daemon. Optional `--mcp-command <command>`, repeatable `--mcp-arg <arg>`, repeatable `--mcp-env <KEY=VALUE>`, `--dashboard-host <host>`, `--dashboard-port <port>`, `--dashboard-url <url>`, and `--daemon-socket <path>` save settings into `config.json` (see Configuration parameters); fields without flags stay unchanged. When the daemon starts, the result and next steps include the dashboard URL (`Dashboard: <url>`). Agent-side setup is handled by the agent itself (see Connect an agent). The node keystore is encrypted; when no OS keyring or systemd-creds wrapper is available, provide a passphrase via prompt, `--passphrase-stdin`, or `MCP_P2P_TALENT_PASSPHRASE`. The command prints the next steps for connecting an agent.
 - `mcp-p2p-talent uninstall` — stops the daemon, removes autostart and clears the cached runtime key. Node data in `~/.mcp-p2p-talent/` (keys, portfolio drive, `state.sqlite`) is kept unless `--purge` is passed. It leaves any agent-installed plugin, skills and MCP configuration untouched.
 - `mcp-p2p-talent update` — updates the npm package, refreshes package-owned runtime artifacts (autostart and install metadata) and restarts the daemon. Agent plugin updates stay with the agent.
-- `mcp-p2p-talent mcp-config` — prints a ready-to-paste JSON stdio configuration for the `p2p-talent-bridge` server using the current Node.js binary and the bundled bridge path. Works without any agent installed.
+- `mcp-p2p-talent mcp-config` — prints a ready-to-paste JSON stdio configuration for the `p2p-talent-bridge` server. Without overrides it uses the current Node.js binary and the bundled bridge path; the `mcp` section of `config.json` and the `MCP_P2P_TALENT_MCP_COMMAND`, `MCP_P2P_TALENT_MCP_ARGS`, and `MCP_P2P_TALENT_MCP_ENV` environment variables override `command`, `args`, and `env`. Works without any agent installed.
 - `mcp-p2p-talent unlock` — unlocks the encrypted keystore with a passphrase, stores an OS keyring/systemd-creds wrapper when available and caches the master key in the runtime directory for the daemon.
 - `mcp-p2p-talent login` — opens browser authentication on the billing domain and stores the Premium credential, subscription token and Blind Peer access. On headless machines set `MCP_P2P_TALENT_TOKEN` (or pass `--token <token>`) to log in without a browser.
 - `mcp-p2p-talent export-keys [output]` — writes a passphrase-encrypted portable backup of the node keys (default `mcp-p2p-talent-keys-backup.json`). The backup passphrase comes from prompt, `--backup-passphrase-stdin`, or `MCP_P2P_TALENT_BACKUP_PASSPHRASE`.
@@ -125,7 +220,7 @@ The view commands (`status`, `profile show`, `inbox list`, `search status`, `fee
 
 `keys/keystore.json` keeps the node identity and portfolio encryption key encrypted with XChaCha20-Poly1305 under a random master key. The master key is wrapped by `systemd-creds` (Linux) or the OS keyring, with an Argon2id passphrase wrapper fallback; `unlock` caches it in `$XDG_RUNTIME_DIR` for the daemon. Sensitive `state.sqlite` values (Premium credential, subscription token, cached drive keys) are encrypted too.
 
-`config.json` keys: `bootstrap` (ordered list, project servers first and public fallback last), `issuer_pubkeys` (trusted Premium credential issuers), `registry_pubkeys`, `billing_url`.
+`config.json` keys: `bootstrap` (ordered list, project servers first and public fallback last), `issuer_pubkeys` (trusted Premium credential issuers), `registry_pubkeys`, `billing_url`, `mcp` (optional `command`, `args`, `env` for the `p2p-talent-bridge` entry printed by `mcp-config`), `dashboard` (optional `host`, `port`, `url` for the embedded dashboard), `daemon` (optional `socket` path used by the daemon, CLI and bridge).
 
 ## MCP tools (`p2p-talent-bridge`)
 
@@ -133,13 +228,14 @@ The view commands (`status`, `profile show`, `inbox list`, `search status`, `fee
 
 ## Local dashboard
 
-The daemon embeds a local browser dashboard served on loopback only:
+The daemon embeds a browser dashboard:
 
-- URL: `http://127.0.0.1:<port>` — the port comes from `MCP_P2P_TALENT_DASHBOARD_PORT`, otherwise an ephemeral port is chosen. The active URL is printed by `mcp-p2p-talent status` (also available as `dashboard_url` in `node_status`).
-- Token: `~/.mcp-p2p-talent/dashboard.token` (32 random bytes hex, mode `0600`). It is created on daemon start and regenerated when the file is deleted. Paste it into the dashboard page; every request must carry `Authorization: Bearer <token>`, and missing or wrong tokens receive `401` with no node data.
+- URL and binding: the dashboard binds `127.0.0.1` by default. `dashboard.host` (or `MCP_P2P_TALENT_DASHBOARD_HOST`) selects the bind address; a non-loopback address such as `0.0.0.0` is honored only when configured explicitly. `dashboard.port` (or `MCP_P2P_TALENT_DASHBOARD_PORT`) sets the port, otherwise an ephemeral port is chosen. `dashboard.url` (or `MCP_P2P_TALENT_DASHBOARD_URL`) sets the advertised URL. `mcp-p2p-talent status` (also `dashboard_url` in `node_status`) reports `dashboard.url` when set, otherwise the bound endpoint URL.
+- VPS access: run `mcp-p2p-talent install --dashboard-host 0.0.0.0 --dashboard-port 8123 --dashboard-url http://<vps-ip>:8123`, open the reported URL, and paste the token from `~/.mcp-p2p-talent/dashboard.token`.
+- Token: `~/.mcp-p2p-talent/dashboard.token` (32 random bytes hex, mode `0600`). It is created on daemon start and regenerated when the file is deleted. Paste it into the dashboard page; every request on every interface must carry `Authorization: Bearer <token>`, and missing or wrong tokens receive `401` with no node data.
 - Views: profile, Inbox messages, pending interview consents, active searches with counters, and feed updates, all read through the daemon's RPC layer (the same handlers that serve the local socket).
 - Actions: grant or deny consent for a pending interview and stop an active search. All other mutations (publishing cards, sending interview messages, following peers) are rejected.
-- Security notes: the listener binds `127.0.0.1` only, never uses cookies, and no private keys, keystore contents, passphrases or premium credential secrets are sent to the browser.
+- Security notes: the default listener binds `127.0.0.1` only, never uses cookies, and no private keys, keystore contents, passphrases or premium credential secrets are sent to the browser. When you opt into a non-loopback bind, the dashboard is reachable over plain HTTP with a bearer token: put it behind a firewall and an HTTPS reverse proxy and keep the token file private.
 
 ## Threat model
 
@@ -148,6 +244,7 @@ The daemon embeds a local browser dashboard served on loopback only:
 - The published client bundle contains no credential-signing private key, no Blind Peer address list, and no source files outside `dist/`.
 - Premium credentials are verified locally (Ed25519 over canonical fields) against the trusted issuer public key without network calls.
 - Application envelopes are signed, expire, and use nonce replay protection; Inbox payloads are sealed-box encrypted to the recipient public key.
+- The dashboard binds `127.0.0.1` by default; non-loopback binding requires explicit `dashboard.host`/`MCP_P2P_TALENT_DASHBOARD_HOST` configuration, and every request on every interface still requires the bearer token. A public HTTP listener is not TLS-protected: use a firewall and/or HTTPS reverse proxy and keep `~/.mcp-p2p-talent/dashboard.token` private.
 - The candidate privacy guard refuses to disclose contact details before explicit owner consent.
 
 ## Privacy limitations

@@ -4,8 +4,8 @@ const require = __createRequire(import.meta.url);
 
 // src/cli.ts
 import { Command } from "commander";
-import os11 from "node:os";
-import path9 from "node:path";
+import os13 from "node:os";
+import path10 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/backup.ts
@@ -32,6 +32,10 @@ var DISABLE_AUTO_WRAPPER_ENV = "MCP_P2P_TALENT_DISABLE_AUTO_WRAPPER";
 var LOGIN_TOKEN_ENV = "MCP_P2P_TALENT_TOKEN";
 var BILLING_URL_ENV = "MCP_P2P_TALENT_BILLING_URL";
 var ISSUER_PUBKEYS_ENV = "MCP_P2P_TALENT_ISSUER_PUBKEYS";
+var DAEMON_SOCKET_ENV = "MCP_P2P_TALENT_DAEMON_SOCKET";
+var MCP_COMMAND_ENV = "MCP_P2P_TALENT_MCP_COMMAND";
+var MCP_ARGS_ENV = "MCP_P2P_TALENT_MCP_ARGS";
+var MCP_ENV_ENV = "MCP_P2P_TALENT_MCP_ENV";
 var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
 var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
 var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
@@ -757,8 +761,210 @@ async function removeAutostart(home, options = {}) {
 
 // src/install/daemon-control.ts
 import { spawn } from "node:child_process";
+import fs5 from "node:fs";
+import os6 from "node:os";
+
+// src/daemon-config.ts
+import os5 from "node:os";
+
+// src/config.ts
 import fs4 from "node:fs";
 import os3 from "node:os";
+function readConfig(home = os3.homedir()) {
+  const file = configPath(home);
+  if (!fs4.existsSync(file)) return {};
+  try {
+    const parsed = JSON.parse(fs4.readFileSync(file, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function writeConfig(home, config) {
+  const dir = mcpP2pTalentDataDir(home);
+  fs4.mkdirSync(dir, { recursive: true, mode: 448 });
+  const file = configPath(home);
+  fs4.writeFileSync(file, `${JSON.stringify(config, null, 2)}
+`, { mode: 384 });
+  try {
+    fs4.chmodSync(file, 384);
+  } catch {
+  }
+}
+
+// src/mcp-config.ts
+import os4 from "node:os";
+import path5 from "node:path";
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function validateMcpCommand(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function validateMcpArgs(value, field) {
+  if (!Array.isArray(value)) throw new Error(`${field} must be an array of strings`);
+  const args = [];
+  for (const item of value) {
+    if (typeof item !== "string") throw new Error(`${field} must be an array of strings`);
+    args.push(item);
+  }
+  return args;
+}
+function validateMcpEnv(value, field) {
+  if (!isRecord(value)) throw new Error(`${field} must be an object with string values`);
+  const entries = [];
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item !== "string") {
+      throw new Error(`${field} must be an object with string values`);
+    }
+    entries.push([key, item]);
+  }
+  return Object.fromEntries(entries);
+}
+function validateMcpParams(patch) {
+  const result = {};
+  if (patch.command !== void 0) {
+    result.command = validateMcpCommand(patch.command, "mcp.command");
+  }
+  if (patch.args !== void 0) {
+    result.args = validateMcpArgs(patch.args, "mcp.args");
+  }
+  if (patch.env !== void 0) {
+    result.env = validateMcpEnv(patch.env, "mcp.env");
+  }
+  return result;
+}
+function parseMcpInstallFlags(flags) {
+  const patch = {};
+  if (flags.mcpCommand !== void 0) {
+    patch.command = validateMcpCommand(flags.mcpCommand, "--mcp-command");
+  }
+  if (flags.mcpArg !== void 0) {
+    patch.args = validateMcpArgs(flags.mcpArg, "--mcp-arg");
+  }
+  if (flags.mcpEnv !== void 0) {
+    const entries = [];
+    for (const pair of flags.mcpEnv) {
+      const index = pair.indexOf("=");
+      if (index === -1) throw new Error("--mcp-env must be KEY=VALUE");
+      const key = pair.slice(0, index);
+      if (key.trim() === "") throw new Error("--mcp-env requires a non-empty KEY");
+      entries.push([key, pair.slice(index + 1)]);
+    }
+    patch.env = Object.fromEntries(entries);
+  }
+  return patch;
+}
+function saveMcpParams(home, patch) {
+  const validated = validateMcpParams(patch);
+  if (validated.command === void 0 && validated.args === void 0 && validated.env === void 0) {
+    return;
+  }
+  const config = readConfig(home);
+  let existing = {};
+  if (config.mcp !== void 0) {
+    if (!isRecord(config.mcp)) throw new Error("mcp must be an object in config.json");
+    existing = config.mcp;
+  }
+  const mcp = { ...existing };
+  if (validated.command !== void 0) mcp.command = validated.command;
+  if (validated.args !== void 0) mcp.args = validated.args;
+  if (validated.env !== void 0) mcp.env = validated.env;
+  config.mcp = mcp;
+  writeConfig(home, config);
+}
+function parseJsonOverride(value, name) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`${name} is not valid JSON`);
+  }
+}
+function configuredMcpParams(home) {
+  const config = readConfig(home);
+  if (config.mcp === void 0) return {};
+  if (!isRecord(config.mcp)) throw new Error("mcp must be an object in config.json");
+  const mcp = config.mcp;
+  const params = {};
+  if (mcp.command !== void 0) {
+    params.command = validateMcpCommand(mcp.command, "mcp.command");
+  }
+  if (mcp.args !== void 0) {
+    params.args = validateMcpArgs(mcp.args, "mcp.args");
+  }
+  if (mcp.env !== void 0) {
+    params.env = validateMcpEnv(mcp.env, "mcp.env");
+  }
+  return params;
+}
+function defaultMcpServerEntry(distDir2) {
+  return {
+    command: process.execPath,
+    args: [path5.join(distDir2, "p2p-talent-bridge.js")]
+  };
+}
+function resolveMcpServerEntry(options) {
+  const home = options.home ?? os4.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredMcpParams(home);
+  const commandOverride = env[MCP_COMMAND_ENV];
+  const argsOverride = env[MCP_ARGS_ENV];
+  const envOverride = env[MCP_ENV_ENV];
+  const defaults = defaultMcpServerEntry(options.distDir);
+  const command = commandOverride !== void 0 ? validateMcpCommand(commandOverride, MCP_COMMAND_ENV) : configured.command ?? defaults.command;
+  const args = argsOverride !== void 0 ? validateMcpArgs(parseJsonOverride(argsOverride, MCP_ARGS_ENV), MCP_ARGS_ENV) : configured.args ?? defaults.args;
+  const envMap = envOverride !== void 0 ? validateMcpEnv(parseJsonOverride(envOverride, MCP_ENV_ENV), MCP_ENV_ENV) : configured.env;
+  const entry = { command, args };
+  if (envMap && Object.keys(envMap).length > 0) entry.env = envMap;
+  return entry;
+}
+
+// src/daemon-config.ts
+function validateDaemonSocket(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function validateDaemonConfig(patch) {
+  const result = {};
+  if (patch.socket !== void 0) {
+    result.socket = validateDaemonSocket(patch.socket, "daemon.socket");
+  }
+  return result;
+}
+function parseDaemonSocketFlag(value) {
+  return validateDaemonSocket(value, "--daemon-socket");
+}
+function saveDaemonSocket(home, socket) {
+  const validated = validateDaemonSocket(socket, "daemon.socket");
+  const config = readConfig(home);
+  let existing = {};
+  if (config.daemon !== void 0) {
+    if (!isRecord(config.daemon)) throw new Error("daemon must be an object in config.json");
+    existing = config.daemon;
+  }
+  config.daemon = { ...existing, socket: validated };
+  writeConfig(home, config);
+}
+function configuredDaemonSocket(home) {
+  const config = readConfig(home);
+  if (config.daemon === void 0) return void 0;
+  if (!isRecord(config.daemon)) throw new Error("daemon must be an object in config.json");
+  if (config.daemon.socket === void 0) return void 0;
+  return validateDaemonSocket(config.daemon.socket, "daemon.socket");
+}
+function resolveDaemonSocketPath(options = {}) {
+  const home = options.home ?? os5.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredDaemonSocket(home);
+  const override = env[DAEMON_SOCKET_ENV];
+  if (override !== void 0) return validateDaemonSocket(override, DAEMON_SOCKET_ENV);
+  return configured ?? daemonSocketPath(home);
+}
 
 // src/ipc/rpc.ts
 import net from "node:net";
@@ -907,9 +1113,9 @@ var RpcClient = class {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-function readDaemonPid(home = os3.homedir()) {
+function readDaemonPid(home = os6.homedir()) {
   try {
-    const raw = fs4.readFileSync(daemonPidPath(home), "utf8").trim();
+    const raw = fs5.readFileSync(daemonPidPath(home), "utf8").trim();
     const pid = Number.parseInt(raw, 10);
     return Number.isFinite(pid) && pid > 0 ? pid : null;
   } catch {
@@ -924,15 +1130,16 @@ function isProcessAlive(pid) {
     return error.code === "EPERM";
   }
 }
-async function isDaemonRunning(home = os3.homedir()) {
+async function isDaemonRunning(home = os6.homedir()) {
+  const socketPath = resolveDaemonSocketPath({ home });
   try {
-    await new RpcClient(daemonSocketPath(home), 1e3).call("node_status");
+    await new RpcClient(socketPath, 1e3).call("node_status");
     return true;
   } catch {
     return false;
   }
 }
-async function waitForDaemon(home = os3.homedir(), timeoutMs = 1e4) {
+async function waitForDaemon(home = os6.homedir(), timeoutMs = 1e4) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await isDaemonRunning(home)) return;
@@ -949,7 +1156,7 @@ function startDaemonDetached(home, daemonEntry) {
   child.unref();
   return child.pid ?? 0;
 }
-async function stopDaemon(home = os3.homedir(), timeoutMs = 5e3) {
+async function stopDaemon(home = os6.homedir(), timeoutMs = 5e3) {
   const pid = readDaemonPid(home);
   if (pid !== null && isProcessAlive(pid)) {
     try {
@@ -977,33 +1184,8 @@ async function stopDaemon(home = os3.homedir(), timeoutMs = 5e3) {
 
 // src/install/install.ts
 import fs7 from "node:fs";
-import os6 from "node:os";
-import path6 from "node:path";
-
-// src/config.ts
-import fs5 from "node:fs";
-import os4 from "node:os";
-function readConfig(home = os4.homedir()) {
-  const file = configPath(home);
-  if (!fs5.existsSync(file)) return {};
-  try {
-    const parsed = JSON.parse(fs5.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-function writeConfig(home, config) {
-  const dir = mcpP2pTalentDataDir(home);
-  fs5.mkdirSync(dir, { recursive: true, mode: 448 });
-  const file = configPath(home);
-  fs5.writeFileSync(file, `${JSON.stringify(config, null, 2)}
-`, { mode: 384 });
-  try {
-    fs5.chmodSync(file, 384);
-  } catch {
-  }
-}
+import os8 from "node:os";
+import path7 from "node:path";
 
 // src/bootstrap.ts
 var DHT_PORT = 49737;
@@ -1030,10 +1212,83 @@ function saveBootstrapNodes(home, nodes) {
   writeConfig(home, config);
 }
 
+// src/dashboard-config.ts
+function portError(field) {
+  return new Error(`${field} must be an integer port between 0 and 65535`);
+}
+function validateDashboardHost(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function validateDashboardUrl(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function parseDashboardPort(value, field) {
+  if (!/^\d+$/.test(value)) throw portError(field);
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw portError(field);
+  return port;
+}
+function validateDashboardPort(value, field) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 65535) {
+    throw portError(field);
+  }
+  return value;
+}
+function validateDashboardConfig(patch) {
+  const result = {};
+  if (patch.host !== void 0) {
+    result.host = validateDashboardHost(patch.host, "dashboard.host");
+  }
+  if (patch.port !== void 0) {
+    result.port = validateDashboardPort(patch.port, "dashboard.port");
+  }
+  if (patch.url !== void 0) {
+    result.url = validateDashboardUrl(patch.url, "dashboard.url");
+  }
+  return result;
+}
+function parseDashboardInstallFlags(flags) {
+  const patch = {};
+  if (flags.dashboardHost !== void 0) {
+    patch.host = validateDashboardHost(flags.dashboardHost, "--dashboard-host");
+  }
+  if (flags.dashboardPort !== void 0) {
+    patch.port = parseDashboardPort(flags.dashboardPort, "--dashboard-port");
+  }
+  if (flags.dashboardUrl !== void 0) {
+    patch.url = validateDashboardUrl(flags.dashboardUrl, "--dashboard-url");
+  }
+  return patch;
+}
+function saveDashboardConfig(home, patch) {
+  const validated = validateDashboardConfig(patch);
+  if (validated.host === void 0 && validated.port === void 0 && validated.url === void 0) {
+    return;
+  }
+  const config = readConfig(home);
+  let existing = {};
+  if (config.dashboard !== void 0) {
+    if (!isRecord(config.dashboard)) throw new Error("dashboard must be an object in config.json");
+    existing = config.dashboard;
+  }
+  const dashboard = { ...existing };
+  if (validated.host !== void 0) dashboard.host = validated.host;
+  if (validated.port !== void 0) dashboard.port = validated.port;
+  if (validated.url !== void 0) dashboard.url = validated.url;
+  config.dashboard = dashboard;
+  writeConfig(home, config);
+}
+
 // src/keys.ts
 import fs6 from "node:fs";
-import os5 from "node:os";
-import path5 from "node:path";
+import os7 from "node:os";
+import path6 from "node:path";
 
 // src/crypto/canonical.ts
 function canonicalJson(value) {
@@ -1125,10 +1380,10 @@ function serializeIdentity(identity) {
   )}
 `;
 }
-function identityFilePath(home = os5.homedir()) {
-  return path5.join(keysDir(home), KEY_FILE);
+function identityFilePath(home = os7.homedir()) {
+  return path6.join(keysDir(home), KEY_FILE);
 }
-function loadOrCreateIdentity(home = os5.homedir()) {
+function loadOrCreateIdentity(home = os7.homedir()) {
   const dir = keysDir(home);
   fs6.mkdirSync(dir, { recursive: true, mode: 448 });
   chmodSafe3(dir, 448);
@@ -1151,7 +1406,7 @@ function loadOrCreateIdentity(home = os5.homedir()) {
   return identity;
 }
 function readLegacyPortfolioKey(home) {
-  const file = path5.join(keysDir(home), PORTFOLIO_KEY_FILE);
+  const file = path6.join(keysDir(home), PORTFOLIO_KEY_FILE);
   if (!fs6.existsSync(file)) return null;
   const parsed = JSON.parse(fs6.readFileSync(file, "utf8"));
   if (typeof parsed.encryptionKey !== "string" || !/^[0-9a-f]{64}$/i.test(parsed.encryptionKey)) {
@@ -1160,7 +1415,7 @@ function readLegacyPortfolioKey(home) {
   return { encryptionKey: parsed.encryptionKey };
 }
 function exportKeys(home, outputPath, passphrase) {
-  if (!fs6.existsSync(identityFilePath(home)) && !fs6.existsSync(path5.join(keysDir(home), "keystore.json"))) {
+  if (!fs6.existsSync(identityFilePath(home)) && !fs6.existsSync(path6.join(keysDir(home), "keystore.json"))) {
     throw new Error(
       `no node key found in ${keysDir(home)}; start the daemon or run "${APP_NAME} install" first`
     );
@@ -1194,8 +1449,8 @@ function exportKeys(home, outputPath, passphrase) {
     null,
     2
   );
-  const resolved = path5.resolve(outputPath);
-  fs6.mkdirSync(path5.dirname(resolved), { recursive: true });
+  const resolved = path6.resolve(outputPath);
+  fs6.mkdirSync(path6.dirname(resolved), { recursive: true });
   fs6.writeFileSync(resolved, `${backup}
 `, { mode: 384 });
   chmodSafe3(resolved, 384);
@@ -1203,10 +1458,10 @@ function exportKeys(home, outputPath, passphrase) {
 }
 
 // src/install/install.ts
-function installMetaPath(home = os6.homedir()) {
-  return path6.join(mcpP2pTalentDataDir(home), "install.json");
+function installMetaPath(home = os8.homedir()) {
+  return path7.join(mcpP2pTalentDataDir(home), "install.json");
 }
-function readInstallMeta(home = os6.homedir()) {
+function readInstallMeta(home = os8.homedir()) {
   try {
     return JSON.parse(fs7.readFileSync(installMetaPath(home), "utf8"));
   } catch {
@@ -1214,12 +1469,19 @@ function readInstallMeta(home = os6.homedir()) {
   }
 }
 async function installNode(options) {
-  const home = options.home ?? os6.homedir();
-  const daemonEntry = path6.join(options.distDir, "daemon.js");
+  const home = options.home ?? os8.homedir();
+  const mcpPatch = options.mcp ? validateMcpParams(options.mcp) : void 0;
+  const dashboardPatch = options.dashboard ? validateDashboardConfig(options.dashboard) : void 0;
+  const daemonPatch = options.daemon ? validateDaemonConfig(options.daemon) : void 0;
+  resolveDaemonSocketPath({ home });
+  const daemonEntry = path7.join(options.distDir, "daemon.js");
   if (!fs7.existsSync(daemonEntry)) throw new Error(`daemon entry not found: ${daemonEntry}`);
   const identity = loadOrCreateIdentity(home);
   const bootstrapNodes = defaultBootstrapNodes();
   saveBootstrapNodes(home, bootstrapNodes);
+  if (mcpPatch) saveMcpParams(home, mcpPatch);
+  if (dashboardPatch) saveDashboardConfig(home, dashboardPatch);
+  if (daemonPatch?.socket !== void 0) saveDaemonSocket(home, daemonPatch.socket);
   const autostart = await installAutostart(home, daemonEntry, {
     activate: options.activateAutostart !== false
   });
@@ -1234,6 +1496,7 @@ async function installNode(options) {
   fs7.writeFileSync(installMetaPath(home), `${JSON.stringify(meta, null, 2)}
 `, { mode: 384 });
   let daemonStarted = false;
+  let dashboardUrl;
   if (options.startDaemon !== false) {
     if (!await isDaemonRunning(home)) {
       if (!(autostart.activated && startAutostartService(home))) {
@@ -1242,7 +1505,14 @@ async function installNode(options) {
       daemonStarted = true;
     }
     await waitForDaemon(home, 1e4);
+    const status = await new RpcClient(resolveDaemonSocketPath({ home }), 3e3).call("node_status");
+    if (status.dashboard_url) dashboardUrl = status.dashboard_url;
   }
+  const nextSteps = [
+    `Hermes Agent: hermes plugins install Dima-Migunov/${APP_NAME} --enable`,
+    `Any MCP agent: ${APP_NAME} mcp-config`
+  ];
+  if (dashboardUrl) nextSteps.push(`Dashboard: ${dashboardUrl}`);
   return {
     home,
     pubkey: identity.pubkey,
@@ -1250,18 +1520,16 @@ async function installNode(options) {
     autostartPath: autostart.path,
     bootstrap: bootstrapNodes.map((node) => `${node.host}:${node.port}`),
     daemonStarted,
-    nextSteps: [
-      `Hermes Agent: hermes plugins install Dima-Migunov/${APP_NAME} --enable`,
-      `Any MCP agent: ${APP_NAME} mcp-config`
-    ]
+    ...dashboardUrl ? { dashboardUrl } : {},
+    nextSteps
   };
 }
 
 // src/install/uninstall.ts
 import fs8 from "node:fs";
-import os7 from "node:os";
+import os9 from "node:os";
 async function uninstallNode(options = {}) {
-  const home = options.home ?? os7.homedir();
+  const home = options.home ?? os9.homedir();
   const stoppedDaemon = await stopDaemon(home);
   clearRuntimeMasterKey(home);
   const autostart = await removeAutostart(home);
@@ -1285,15 +1553,15 @@ async function uninstallNode(options = {}) {
 // src/install/update.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import fs9 from "node:fs";
-import os8 from "node:os";
-import path7 from "node:path";
+import os10 from "node:os";
+import path8 from "node:path";
 function defaultPackageManagerUpdate() {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const result = spawnSync3(npm, ["install", "-g", `${APP_NAME}@latest`], { stdio: "inherit" });
   if (result.status !== 0) throw new Error("package manager update failed");
 }
 async function updateNode(options = {}) {
-  const home = options.home ?? os8.homedir();
+  const home = options.home ?? os10.homedir();
   const meta = readInstallMeta(home);
   const daemonEntry = options.daemonEntry ?? meta?.daemonEntry;
   const wasRunning = await isDaemonRunning(home);
@@ -1301,9 +1569,9 @@ async function updateNode(options = {}) {
   const managedByService = previousPid !== null && isManagedByAutostart(previousPid);
   if (options.runPackageManager) await options.runPackageManager();
   else defaultPackageManagerUpdate();
-  const distDir2 = meta?.distDir ?? (daemonEntry ? path7.dirname(daemonEntry) : void 0);
+  const distDir2 = meta?.distDir ?? (daemonEntry ? path8.dirname(daemonEntry) : void 0);
   let artifactsUpdated = false;
-  if (distDir2 && fs9.existsSync(path7.join(distDir2, "daemon.js"))) {
+  if (distDir2 && fs9.existsSync(path8.join(distDir2, "daemon.js"))) {
     await installNode({ home, distDir: distDir2, startDaemon: false });
     artifactsUpdated = true;
   }
@@ -1335,7 +1603,7 @@ async function updateNode(options = {}) {
 import { spawn as spawn2 } from "node:child_process";
 import crypto3 from "node:crypto";
 import http from "node:http";
-import os9 from "node:os";
+import os11 from "node:os";
 
 // src/credential.ts
 import { z } from "zod";
@@ -1385,7 +1653,7 @@ function verifyPremiumCredential(raw, options) {
 // src/db/database.ts
 import Database from "better-sqlite3";
 import fs10 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 var MIGRATIONS = [
   {
     version: 1,
@@ -1490,7 +1758,7 @@ function migrate(db) {
   }
 }
 function openDatabase(file) {
-  if (file !== ":memory:") fs10.mkdirSync(path8.dirname(file), { recursive: true });
+  if (file !== ":memory:") fs10.mkdirSync(path9.dirname(file), { recursive: true });
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
@@ -1507,14 +1775,14 @@ function metaSecretAad(key) {
 
 // src/login.ts
 var DEFAULT_BILLING_URL = "https://api.hermes-p2p.net";
-function billingUrlFor(home = os9.homedir(), env = process.env) {
+function billingUrlFor(home = os11.homedir(), env = process.env) {
   const fromEnv = env[BILLING_URL_ENV];
   if (typeof fromEnv === "string" && fromEnv.trim() !== "") return fromEnv.trim();
   const configured = readConfig(home).billing_url;
   if (typeof configured === "string" && configured.trim() !== "") return configured.trim();
   return DEFAULT_BILLING_URL;
 }
-function trustedIssuerPubkeysFor(home = os9.homedir(), env = process.env) {
+function trustedIssuerPubkeysFor(home = os11.homedir(), env = process.env) {
   const configured = readConfig(home).issuer_pubkeys;
   const keys = [];
   if (Array.isArray(configured)) {
@@ -1599,7 +1867,7 @@ function verifyLoginCredential(home, identity, entitlement, env = process.env) {
   }
 }
 async function loginWithToken(options = {}) {
-  const home = options.home ?? os9.homedir();
+  const home = options.home ?? os11.homedir();
   const env = options.env ?? process.env;
   const token = options.token ?? env[LOGIN_TOKEN_ENV];
   if (!token) throw new Error("no login token provided");
@@ -1633,7 +1901,7 @@ function defaultOpenBrowser(url) {
   }
 }
 async function loginWithBrowser(options = {}) {
-  const home = options.home ?? os9.homedir();
+  const home = options.home ?? os11.homedir();
   const env = options.env ?? process.env;
   const identity = loadOrCreateIdentity(home);
   const billingUrl = (options.billingUrl ?? billingUrlFor(home, env)).replace(/\/+$/, "");
@@ -1823,9 +2091,9 @@ async function unlockMasterKey(home, options = {}) {
 }
 
 // src/cli-view.ts
-import os10 from "node:os";
-async function callDaemon(method, params, home = os10.homedir()) {
-  const socketPath = daemonSocketPath(home);
+import os12 from "node:os";
+async function callDaemon(method, params, home = os12.homedir()) {
+  const socketPath = resolveDaemonSocketPath({ home });
   try {
     return await new RpcClient(socketPath).call(method, params);
   } catch (error) {
@@ -2033,7 +2301,7 @@ function registerViewCommands(program2) {
     writeResult(session, options.json, formatSession);
   });
   program2.command("watch").description("Stream daemon event notifications until interrupted").option("--json", "print one JSON event per line").action(async (options) => {
-    const socketPath = daemonSocketPath(os10.homedir());
+    const socketPath = resolveDaemonSocketPath({ home: os12.homedir() });
     let unsubscribe;
     try {
       unsubscribe = await new RpcClient(socketPath).subscribe((params) => {
@@ -2066,10 +2334,10 @@ function registerViewCommands(program2) {
 }
 
 // src/version.ts
-var VERSION = true ? "0.1.9" : "0.0.0-dev";
+var VERSION = true ? "0.1.10" : "0.0.0-dev";
 
 // src/cli.ts
-var distDir = path9.dirname(fileURLToPath(import.meta.url));
+var distDir = path10.dirname(fileURLToPath(import.meta.url));
 var program = new Command();
 program.name(APP_NAME).description("P2P Talent network CLI").version(VERSION);
 async function backupPassphrase(stdin, confirm = true) {
@@ -2096,46 +2364,57 @@ async function restoreDaemon(home, state) {
   }
   await waitForDaemon(home, 1e4);
 }
-program.command("install").description("Generate keys, write bootstrap config, configure autostart and start the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
-  const home = os11.homedir();
+function collectOption(value, previous) {
+  return [...previous ?? [], value];
+}
+program.command("install").description("Generate keys, write bootstrap config, configure autostart and start the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").option("--mcp-command <command>", "save mcp.command in config.json").option("--mcp-arg <arg>", "save an mcp.args entry in config.json (repeatable)", collectOption).option("--mcp-env <KEY=VALUE>", "save an mcp.env entry in config.json (repeatable)", collectOption).option("--dashboard-host <host>", "save dashboard.host in config.json").option("--dashboard-port <port>", "save dashboard.port in config.json").option("--dashboard-url <url>", "save dashboard.url in config.json").option("--daemon-socket <path>", "save daemon.socket in config.json").action(async (options) => {
+  const home = os13.homedir();
+  const mcp = parseMcpInstallFlags({
+    mcpCommand: options.mcpCommand,
+    mcpArg: options.mcpArg,
+    mcpEnv: options.mcpEnv
+  });
+  const dashboard = parseDashboardInstallFlags({
+    dashboardHost: options.dashboardHost,
+    dashboardPort: options.dashboardPort,
+    dashboardUrl: options.dashboardUrl
+  });
+  const daemon = options.daemonSocket !== void 0 ? { socket: parseDaemonSocketFlag(options.daemonSocket) } : void 0;
   const result = await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
-    action: () => installNode({ home, distDir })
+    action: () => installNode({ home, distDir, mcp, dashboard, daemon })
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
 program.command("uninstall").description("Stop the daemon and remove autostart; node data and keys are kept unless --purge").option("--purge", `also delete ~/${DATA_DIR_NAME} node data and keys`).action(async (options) => {
-  const home = os11.homedir();
+  const home = os13.homedir();
   const result = await uninstallNode({ home, purge: options.purge === true });
   clearRuntimeMasterKey(home);
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
 program.command("update").description("Update the package, refresh runtime artifacts and restart the daemon").action(async () => {
-  const result = await updateNode({ home: os11.homedir() });
+  const result = await updateNode({ home: os13.homedir() });
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
 program.command("mcp-config").description("Print a ready-to-paste MCP stdio configuration for any MCP agent").action(() => {
   const config = {
     mcpServers: {
-      "p2p-talent-bridge": {
-        command: process.execPath,
-        args: [path9.join(distDir, "p2p-talent-bridge.js")]
-      }
+      "p2p-talent-bridge": resolveMcpServerEntry({ home: os13.homedir(), distDir })
     }
   };
   process.stdout.write(`${JSON.stringify(config, null, 2)}
 `);
 });
 program.command("unlock").description("Unlock the encrypted keystore and cache the master key for the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin").action(async (options) => {
-  const result = await unlockMasterKey(os11.homedir(), { stdin: options.passphraseStdin });
+  const result = await unlockMasterKey(os13.homedir(), { stdin: options.passphraseStdin });
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
 program.command("login").description(`Log in to the Premium billing service (browser flow, or ${LOGIN_TOKEN_ENV} headless)`).option("--token <token>", `billing token for headless login (defaults to ${LOGIN_TOKEN_ENV})`).option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
-  const home = os11.homedir();
+  const home = os13.homedir();
   const result = await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
     action: () => loginNode({ home, token: options.token })
@@ -2156,7 +2435,7 @@ program.command("login").description(`Log in to the Premium billing service (bro
   );
 });
 program.command("export-keys").description("Write a passphrase-encrypted portable backup of the node keys").argument("[output]", "output file", KEYS_BACKUP_FILENAME).option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
-  const home = os11.homedir();
+  const home = os13.homedir();
   await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
     action: () => {
@@ -2169,7 +2448,7 @@ program.command("export-keys").description("Write a passphrase-encrypted portabl
 `);
 });
 program.command("export-backup").description("Write a passphrase-encrypted backup of the whole node data directory").argument("[output]", "output file", BACKUP_FILENAME).option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
-  const home = os11.homedir();
+  const home = os13.homedir();
   await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
     action: () => {
@@ -2187,7 +2466,7 @@ program.command("export-backup").description("Write a passphrase-encrypted backu
   }
 });
 program.command("import-backup").description("Restore a backup created by export-backup").argument("<file>", "backup file").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (file, options) => {
-  const home = os11.homedir();
+  const home = os13.homedir();
   const passphrase = await backupPassphrase(options.backupPassphraseStdin, false);
   const state = await stopDaemonForMaintenance(home);
   let result;

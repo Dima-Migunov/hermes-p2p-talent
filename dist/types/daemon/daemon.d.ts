@@ -5,6 +5,7 @@ export interface DaemonOptions {
     home?: string;
     socketPath?: string;
     version?: string;
+    env?: NodeJS.ProcessEnv;
 }
 export interface BlindSyncResult {
     synced_urls: string[];
@@ -12,8 +13,10 @@ export interface BlindSyncResult {
 }
 export declare class Daemon {
     readonly home: string;
-    readonly socketPath: string;
+    socketPath: string;
     readonly version: string;
+    private readonly explicitSocketPath?;
+    private readonly env;
     identity: Identity;
     db: Db;
     masterKey: Buffer;

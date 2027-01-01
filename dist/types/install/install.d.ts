@@ -1,9 +1,15 @@
+import { type DaemonConfigPatch } from '../daemon-config';
+import { type DashboardConfigPatch } from '../dashboard-config';
+import { type McpParams } from '../mcp-config';
 export interface InstallOptions {
     home?: string;
     /** Directory containing built daemon.js. */
     distDir: string;
     startDaemon?: boolean;
     activateAutostart?: boolean;
+    mcp?: McpParams;
+    dashboard?: DashboardConfigPatch;
+    daemon?: DaemonConfigPatch;
 }
 export interface InstallResult {
     home: string;
@@ -12,6 +18,7 @@ export interface InstallResult {
     autostartPath: string;
     bootstrap: string[];
     daemonStarted: boolean;
+    dashboardUrl?: string;
     nextSteps: string[];
 }
 export interface InstallMeta {

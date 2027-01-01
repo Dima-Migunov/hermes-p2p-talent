@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.9" : "0.0.0-dev";
+var VERSION = true ? "0.1.10" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -15,7 +15,13 @@ var DISABLE_AUTO_WRAPPER_ENV = "MCP_P2P_TALENT_DISABLE_AUTO_WRAPPER";
 var LOGIN_TOKEN_ENV = "MCP_P2P_TALENT_TOKEN";
 var BILLING_URL_ENV = "MCP_P2P_TALENT_BILLING_URL";
 var ISSUER_PUBKEYS_ENV = "MCP_P2P_TALENT_ISSUER_PUBKEYS";
+var DASHBOARD_HOST_ENV = "MCP_P2P_TALENT_DASHBOARD_HOST";
 var DASHBOARD_PORT_ENV = "MCP_P2P_TALENT_DASHBOARD_PORT";
+var DASHBOARD_URL_ENV = "MCP_P2P_TALENT_DASHBOARD_URL";
+var DAEMON_SOCKET_ENV = "MCP_P2P_TALENT_DAEMON_SOCKET";
+var MCP_COMMAND_ENV = "MCP_P2P_TALENT_MCP_COMMAND";
+var MCP_ARGS_ENV = "MCP_P2P_TALENT_MCP_ARGS";
+var MCP_ENV_ENV = "MCP_P2P_TALENT_MCP_ENV";
 var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
 var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
 var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
@@ -3814,7 +3820,7 @@ var RpcClient = class {
 // src/daemon/daemon.ts
 import crypto12 from "node:crypto";
 import fs11 from "node:fs";
-import os7 from "node:os";
+import os9 from "node:os";
 import path10 from "node:path";
 import c from "compact-encoding";
 import Corestore4 from "corestore";
@@ -3822,6 +3828,76 @@ import Hypercore2 from "hypercore";
 import Hyperdrive4 from "hyperdrive";
 import Hyperswarm from "hyperswarm";
 import Protomux from "protomux";
+
+// src/dashboard-config.ts
+import os7 from "node:os";
+
+// src/mcp-config.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/dashboard-config.ts
+var DEFAULT_DASHBOARD_HOST = "127.0.0.1";
+var DEFAULT_DASHBOARD_PORT = 0;
+function portError(field) {
+  return new Error(`${field} must be an integer port between 0 and 65535`);
+}
+function validateDashboardHost(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function validateDashboardUrl(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function parseDashboardPort(value, field) {
+  if (!/^\d+$/.test(value)) throw portError(field);
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw portError(field);
+  return port;
+}
+function validateDashboardPort(value, field) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 65535) {
+    throw portError(field);
+  }
+  return value;
+}
+function configuredDashboardConfig(home) {
+  const config = readConfig(home);
+  if (config.dashboard === void 0) return {};
+  if (!isRecord(config.dashboard)) throw new Error("dashboard must be an object in config.json");
+  const dashboard = config.dashboard;
+  const patch = {};
+  if (dashboard.host !== void 0) {
+    patch.host = validateDashboardHost(dashboard.host, "dashboard.host");
+  }
+  if (dashboard.port !== void 0) {
+    patch.port = validateDashboardPort(dashboard.port, "dashboard.port");
+  }
+  if (dashboard.url !== void 0) {
+    patch.url = validateDashboardUrl(dashboard.url, "dashboard.url");
+  }
+  return patch;
+}
+function resolveDashboardConfig(options = {}) {
+  const home = options.home ?? os7.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredDashboardConfig(home);
+  const hostRaw = env[DASHBOARD_HOST_ENV];
+  const portRaw = env[DASHBOARD_PORT_ENV];
+  const urlRaw = env[DASHBOARD_URL_ENV];
+  const host = hostRaw !== void 0 ? validateDashboardHost(hostRaw, DASHBOARD_HOST_ENV) : configured.host ?? DEFAULT_DASHBOARD_HOST;
+  const port = portRaw !== void 0 ? parseDashboardPort(portRaw, DASHBOARD_PORT_ENV) : configured.port ?? DEFAULT_DASHBOARD_PORT;
+  const url = urlRaw !== void 0 ? validateDashboardUrl(urlRaw, DASHBOARD_URL_ENV) : configured.url;
+  const result = { host, port };
+  if (url !== void 0) result.url = url;
+  return result;
+}
 
 // src/dashboard/server.ts
 import crypto11 from "node:crypto";
@@ -3879,15 +3955,6 @@ var DASHBOARD_ALLOWED_METHODS = /* @__PURE__ */ new Set([
   ...DASHBOARD_ACTION_METHODS
 ]);
 var MAX_BODY_BYTES = 64 * 1024;
-function dashboardPortFromEnv(env = process.env) {
-  const raw = env[DASHBOARD_PORT_ENV];
-  if (raw === void 0 || raw.trim() === "") return 0;
-  const port = Number(raw);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`${DASHBOARD_PORT_ENV} must be an integer port between 0 and 65535`);
-  }
-  return port;
-}
 var DashboardHttpError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -3972,7 +4039,7 @@ var DASHBOARD_HTML = `<!doctype html>
 </head>
 <body>
 <h1>P2P Talent Dashboard</h1>
-<p>Local loopback dashboard. Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code>.</p>
+<p>P2P Talent dashboard. Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code>.</p>
 <p><input id="token" type="password" size="72" placeholder="dashboard token"> <button id="load" type="button">Load</button></p>
 <div id="error" hidden></div>
 <section>
@@ -4225,13 +4292,10 @@ async function handleRequest(req, res, tokenStore, invoke) {
   sendJson(res, 405, { error: "method not allowed" });
 }
 async function startDashboardServer(options) {
-  const host = options.host ?? DASHBOARD_HOST;
-  if (host !== DASHBOARD_HOST) {
-    throw new Error(`dashboard must listen only on ${DASHBOARD_HOST}, refusing host ${host}`);
-  }
+  const host = validateDashboardHost(options.host ?? DASHBOARD_HOST, "dashboard.host");
   const tokenStore = options.tokenStore ?? new DashboardTokenStore(dashboardTokenPath(options.home));
   tokenStore.ensure();
-  const port = options.port ?? dashboardPortFromEnv();
+  const port = validateDashboardPort(options.port ?? 0, "dashboard.port");
   const invoke = async (method, params) => {
     if (!DASHBOARD_ALLOWED_METHODS.has(method)) {
       throw new DashboardHttpError(403, `method not allowed in the dashboard: ${method}`);
@@ -4260,6 +4324,30 @@ async function startDashboardServer(options) {
       server.closeAllConnections();
     })
   };
+}
+
+// src/daemon-config.ts
+import os8 from "node:os";
+function validateDaemonSocket(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function configuredDaemonSocket(home) {
+  const config = readConfig(home);
+  if (config.daemon === void 0) return void 0;
+  if (!isRecord(config.daemon)) throw new Error("daemon must be an object in config.json");
+  if (config.daemon.socket === void 0) return void 0;
+  return validateDaemonSocket(config.daemon.socket, "daemon.socket");
+}
+function resolveDaemonSocketPath(options = {}) {
+  const home = options.home ?? os8.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredDaemonSocket(home);
+  const override = env[DAEMON_SOCKET_ENV];
+  if (override !== void 0) return validateDaemonSocket(override, DAEMON_SOCKET_ENV);
+  return configured ?? daemonSocketPath(home);
 }
 
 // src/tools.ts
@@ -4406,6 +4494,8 @@ var Daemon = class {
   home;
   socketPath;
   version;
+  explicitSocketPath;
+  env;
   identity;
   db;
   masterKey;
@@ -4443,12 +4533,16 @@ var Daemon = class {
   subscriptionService;
   demoRequested = false;
   constructor(options = {}) {
-    this.home = options.home ?? os7.homedir();
+    this.home = options.home ?? os9.homedir();
+    this.explicitSocketPath = options.socketPath;
     this.socketPath = options.socketPath ?? daemonSocketPath(this.home);
     this.version = options.version ?? VERSION;
+    this.env = options.env ?? process.env;
   }
   async start() {
     if (this.started) return;
+    const dashboardConfig = resolveDashboardConfig({ home: this.home, env: this.env });
+    this.socketPath = this.explicitSocketPath ?? resolveDaemonSocketPath({ home: this.home, env: this.env });
     this.masterKey = resolveMasterKey(this.home, { create: true });
     this.identity = loadOrCreateIdentity(this.home);
     this.db = openDatabase(stateDbPath(this.home));
@@ -4485,9 +4579,11 @@ var Daemon = class {
       this.dashboard = await startDashboardServer({
         home: this.home,
         dispatch: (method, params) => rpc.invoke(method, params),
-        tokenStore: this.dashboardToken
+        tokenStore: this.dashboardToken,
+        host: dashboardConfig.host,
+        port: dashboardConfig.port
       });
-      this.dashboardUrl = this.dashboard.url;
+      this.dashboardUrl = dashboardConfig.url ?? this.dashboard.url;
     } catch (error) {
       this.started = false;
       this.rpc = void 0;
@@ -5409,7 +5505,10 @@ export {
   CLOCK_SKEW_SECONDS,
   CONTACT_REFUSAL_TEXT,
   CardCache,
+  DAEMON_SOCKET_ENV,
+  DASHBOARD_HOST_ENV,
   DASHBOARD_PORT_ENV,
+  DASHBOARD_URL_ENV,
   DATA_DIR_NAME,
   DEFAULT_BILLING_URL,
   DEFAULT_TTL_HOURS,
@@ -5438,6 +5537,9 @@ export {
   MASTER_KEY_AAD,
   MASTER_KEY_BYTES,
   MAX_CARD_BYTES,
+  MCP_ARGS_ENV,
+  MCP_COMMAND_ENV,
+  MCP_ENV_ENV,
   MIN_CARD_BYTES,
   NETWORK_PREFIX,
   NonceStore,

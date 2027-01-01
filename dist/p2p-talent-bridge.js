@@ -7299,12 +7299,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs, exportName) {
+    function addFormats(ajv, list, fs2, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs[f]);
+        ajv.addFormat(f, fs2[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7317,6 +7317,7 @@ var APP_NAME = "mcp-p2p-talent";
 var DATA_DIR_NAME = ".mcp-p2p-talent";
 var APP_PROTOCOL = `${APP_NAME}/1`;
 var NETWORK_PREFIX = `${APP_NAME}-v1`;
+var DAEMON_SOCKET_ENV = "MCP_P2P_TALENT_DAEMON_SOCKET";
 var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
 var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
 var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
@@ -36779,8 +36780,12 @@ var StdioServerTransport = class {
   }
 };
 
-// src/ipc/rpc.ts
-import net from "node:net";
+// src/daemon-config.ts
+import os3 from "node:os";
+
+// src/config.ts
+import fs from "node:fs";
+import os2 from "node:os";
 
 // src/paths.ts
 import os from "node:os";
@@ -36788,12 +36793,56 @@ import path from "node:path";
 function mcpP2pTalentDataDir(home = os.homedir()) {
   return path.join(home, DATA_DIR_NAME);
 }
+function configPath(home = os.homedir()) {
+  return path.join(mcpP2pTalentDataDir(home), "config.json");
+}
 function daemonSocketPath(home = os.homedir()) {
   if (process.platform === "win32") return PIPE_NAME;
   return path.join(mcpP2pTalentDataDir(home), "daemon.sock");
 }
 
+// src/config.ts
+function readConfig(home = os2.homedir()) {
+  const file2 = configPath(home);
+  if (!fs.existsSync(file2)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file2, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// src/mcp-config.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/daemon-config.ts
+function validateDaemonSocket(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function configuredDaemonSocket(home) {
+  const config2 = readConfig(home);
+  if (config2.daemon === void 0) return void 0;
+  if (!isRecord(config2.daemon)) throw new Error("daemon must be an object in config.json");
+  if (config2.daemon.socket === void 0) return void 0;
+  return validateDaemonSocket(config2.daemon.socket, "daemon.socket");
+}
+function resolveDaemonSocketPath(options = {}) {
+  const home = options.home ?? os3.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredDaemonSocket(home);
+  const override = env[DAEMON_SOCKET_ENV];
+  if (override !== void 0) return validateDaemonSocket(override, DAEMON_SOCKET_ENV);
+  return configured ?? daemonSocketPath(home);
+}
+
 // src/ipc/rpc.ts
+import net from "node:net";
 var DaemonUnavailableError = class extends Error {
   code = "DAEMON_UNAVAILABLE";
   constructor(message) {
@@ -37057,11 +37106,11 @@ var TOOL_DEFINITIONS = [
 var TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 // src/version.ts
-var VERSION = true ? "0.1.9" : "0.0.0-dev";
+var VERSION = true ? "0.1.10" : "0.0.0-dev";
 
 // src/bridge/server.ts
 function createBridgeServer(options = {}) {
-  const rpc = options.rpc ?? new RpcClient(options.socketPath ?? daemonSocketPath());
+  const rpc = options.rpc ?? new RpcClient(options.socketPath ?? resolveDaemonSocketPath());
   const server = new McpServer(
     { name: "p2p-talent-bridge", version: VERSION },
     { capabilities: { logging: {} } }
