@@ -1,6 +1,7 @@
 import Corestore from 'corestore';
 import { type Db } from './db/database';
 import type { FollowTransport } from './follow-transport';
+import type { DaemonEventSink } from './events';
 export interface SubscriptionRecord {
     pubkey: string;
     drive_key: string;
@@ -20,6 +21,7 @@ export interface SubscriptionServiceOptions {
     now?: () => number;
     debounceMs?: number;
     fileTimeoutMs?: number;
+    onEvent?: DaemonEventSink;
 }
 /**
  * Persists follow/unfollow subscriptions and keeps followed authors'

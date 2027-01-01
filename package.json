@@ -1,14 +1,15 @@
 {
-  "name": "hermes-p2p-talent",
-  "version": "0.1.6",
-  "description": "Hermes P2P Talent network client daemon, MCP bridge, CLI and skills for Hermes Agent",
+  "name": "mcp-p2p-talent",
+  "version": "0.1.9",
+  "description": "P2P Talent network client daemon, MCP bridge, CLI and portable Agent Plugins v1 skills",
   "license": "UNLICENSED",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
   "bin": {
-    "hermes-p2p-talent": "dist/cli.js",
-    "hp2p": "dist/cli.js"
+    "mcp-p2p-talent": "dist/cli.js",
+    "hp2p": "dist/cli.js",
+    "p2p-talent-bridge": "dist/p2p-talent-bridge.js"
   },
   "files": [
     "dist",
@@ -38,10 +39,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Dima-Migunov/hermes-p2p-talent.git"
+    "url": "https://github.com/Dima-Migunov/mcp-p2p-talent.git"
   },
-  "homepage": "https://github.com/Dima-Migunov/hermes-p2p-talent",
+  "homepage": "https://github.com/Dima-Migunov/mcp-p2p-talent",
   "bugs": {
-    "url": "https://github.com/Dima-Migunov/hermes-p2p-talent/issues"
+    "url": "https://github.com/Dima-Migunov/mcp-p2p-talent/issues"
   }
 }

@@ -1,5 +1,6 @@
 import type { Db } from './db/database';
 import { type Envelope, type NonceStore } from './envelope';
+import type { DaemonEventSink } from './events';
 export type InterviewState = 'pending_consent' | 'active' | 'declined' | 'closed';
 export type InterviewRole = 'initiator' | 'target';
 export interface TranscriptMessage {
@@ -44,6 +45,7 @@ export interface InterviewServiceOptions {
     nonceStore: NonceStore;
     now?: () => number;
     sendEnvelope?: (targetPubkey: string, envelope: Envelope) => Promise<void> | void;
+    onEvent?: DaemonEventSink;
 }
 export declare const CONTACT_REFUSAL_TEXT = "I cannot share contact details before the owner explicitly consents.";
 export declare function containsContactDetails(text: string): boolean;
@@ -72,6 +74,9 @@ export declare class InterviewService {
     sendMessage(sessionId: string, message: string): Promise<InterviewSendResult>;
     poll(sessionId: string): InterviewPollResult;
     getSession(sessionId: string): InterviewSessionView;
+    /** Lists target-side sessions awaiting the local owner's consent decision. */
+    listPendingConsent(): InterviewSessionView[];
+    private toView;
     getTranscript(sessionId: string): TranscriptMessage[];
     /** Processes an already verified envelope (signature, expiry, sender and nonce checked). */
     receiveVerifiedEnvelope(envelope: Envelope): InterviewReceiveResult;

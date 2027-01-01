@@ -1,4 +1,5 @@
 export { VERSION } from './version';
+export * from './identifiers';
 export { canonicalJson, fromHex, toHex } from './crypto/canonical';
 export { generateSigningKeypair, signBytes, verifyBytes, signCanonical, verifyCanonical, } from './crypto/sign';
 export { ed25519PublicKeyToCurve25519, ed25519SecretKeyToCurve25519, sealBox, openSealedBox, } from './crypto/sealed';

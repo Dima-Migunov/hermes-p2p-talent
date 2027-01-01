@@ -2,7 +2,38 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.6" : "0.0.0-dev";
+var VERSION = true ? "0.1.9" : "0.0.0-dev";
+
+// src/identifiers.ts
+var APP_NAME = "mcp-p2p-talent";
+var DATA_DIR_NAME = ".mcp-p2p-talent";
+var APP_PROTOCOL = `${APP_NAME}/1`;
+var NETWORK_PREFIX = `${APP_NAME}-v1`;
+var PASSPHRASE_ENV = "MCP_P2P_TALENT_PASSPHRASE";
+var BACKUP_PASSPHRASE_ENV = "MCP_P2P_TALENT_BACKUP_PASSPHRASE";
+var DISABLE_AUTO_WRAPPER_ENV = "MCP_P2P_TALENT_DISABLE_AUTO_WRAPPER";
+var LOGIN_TOKEN_ENV = "MCP_P2P_TALENT_TOKEN";
+var BILLING_URL_ENV = "MCP_P2P_TALENT_BILLING_URL";
+var ISSUER_PUBKEYS_ENV = "MCP_P2P_TALENT_ISSUER_PUBKEYS";
+var DASHBOARD_PORT_ENV = "MCP_P2P_TALENT_DASHBOARD_PORT";
+var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
+var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
+var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
+var LAUNCHD_PLIST_NAME = `${LAUNCHD_LABEL}.plist`;
+var WINDOWS_TASK_NAME = `${APP_NAME}-daemon`;
+var WINDOWS_AUTOSTART_SCRIPT = `${APP_NAME}-daemon.cmd`;
+var PIPE_NAME = `\\\\.\\pipe\\${APP_NAME}-daemon`;
+var KEYRING_SERVICE = APP_NAME;
+var KEYRING_LABEL = `${APP_NAME} master key`;
+var MASTER_KEY_AAD = `${APP_NAME}:master-key`;
+var BACKUP_AAD = `${APP_NAME}:backup`;
+var KEYS_BACKUP_AAD = `${APP_NAME}:keys-backup`;
+var BACKUP_FORMAT = `${APP_NAME}-backup`;
+var KEYS_BACKUP_FORMAT = `${APP_NAME}-keys-backup`;
+var BACKUP_FILENAME = `${APP_NAME}-backup.json`;
+var KEYS_BACKUP_FILENAME = `${APP_NAME}-keys-backup.json`;
+var IMPORT_TEMP_PREFIX = `.${APP_NAME}.import-`;
+var PRE_IMPORT_BACKUP_PREFIX = `.${APP_NAME}.pre-import-`;
 
 // src/crypto/canonical.ts
 function canonicalJson(value) {
@@ -115,7 +146,6 @@ function openSealedBox(ciphertext, recipientEd25519Pubkey, recipientEd25519Secre
 
 // src/topics.ts
 import crypto from "node:crypto";
-var NETWORK_PREFIX = "hermes-net-v1";
 function normalizeTag(tag) {
   const normalized = tag.trim().toLowerCase();
   if (!normalized) throw new Error("skill tag must not be empty");
@@ -471,12 +501,12 @@ function storeInboxEnvelope(envelope, options) {
   const receivedAt = options.nowMs ?? Date.now();
   const type = typeof payload.type === "string" && payload.type.length > 0 ? payload.type : "message";
   const id = `inbox_${envelope.nonce}`;
-  options.db.prepare(
+  const insert = options.db.prepare(
     `INSERT OR IGNORE INTO inbox (id, from_pubkey, type, ts, nonce, body, received_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(id, envelope.from, type, envelope.ts, envelope.nonce, JSON.stringify(payload), receivedAt);
   const row = options.db.prepare("SELECT received_at FROM inbox WHERE id = ?").get(id);
-  return {
+  const message = {
     id,
     from_pubkey: envelope.from,
     type,
@@ -485,6 +515,8 @@ function storeInboxEnvelope(envelope, options) {
     payload,
     received_at: row.received_at
   };
+  if (insert.changes > 0) options.onStored?.(message);
+  return message;
 }
 function receiveInboxEnvelope(raw, options) {
   const verified = verifyIncomingEnvelope(raw, {
@@ -499,7 +531,8 @@ function receiveInboxEnvelope(raw, options) {
   const message = storeInboxEnvelope(verified.envelope, {
     recipient: options.recipient,
     db: options.db,
-    nowMs: options.nowMs
+    nowMs: options.nowMs,
+    onStored: options.onStored
   });
   if (!message) return { accepted: false, reason: "decrypt_failed" };
   return { accepted: true, message };
@@ -581,6 +614,11 @@ var InterviewService = class {
       throw new Error("only the candidate owner can record consent for this session");
     }
     this.options.db.prepare("UPDATE interviews SET state = ?, consent = ? WHERE id = ?").run(granted ? "active" : "declined", granted ? 1 : 0, sessionId);
+    this.options.onEvent?.({
+      type: "consent_recorded",
+      session_id: sessionId,
+      granted
+    });
     const envelope = this.sealEnvelope(row.peer_pubkey, "interview_consent", {
       kind: "interview_consent",
       session_id: sessionId,
@@ -639,6 +677,16 @@ var InterviewService = class {
   getSession(sessionId) {
     const row = this.getRow(sessionId);
     if (!row) throw new Error(`interview session not found: ${sessionId}`);
+    return this.toView(row);
+  }
+  /** Lists target-side sessions awaiting the local owner's consent decision. */
+  listPendingConsent() {
+    const rows = this.options.db.prepare(
+      "SELECT * FROM interviews WHERE role = 'target' AND state = 'pending_consent' ORDER BY created_at ASC, rowid ASC"
+    ).all();
+    return rows.map((row) => this.toView(row));
+  }
+  toView(row) {
     return {
       session_id: row.id,
       peer_pubkey: row.peer_pubkey,
@@ -681,6 +729,7 @@ var InterviewService = class {
           `INSERT INTO interviews (id, peer_pubkey, state, created_at, consent, transcript_json, role)
              VALUES (?, ?, 'pending_consent', ?, 0, '[]', 'target')`
         ).run(sessionId, envelope.from, this.now());
+        this.options.onEvent?.({ type: "consent_request", session_id: sessionId });
         return { accepted: true, session_id: sessionId };
       }
       case "interview_consent": {
@@ -704,6 +753,7 @@ var InterviewService = class {
         const transcript = this.loadTranscript(row);
         transcript.push({ direction: "in", text, ts: envelope.ts, reported: false });
         this.saveTranscript(sessionId, transcript);
+        this.options.onEvent?.({ type: "interview_message", session_id: sessionId });
         return { accepted: true, session_id: sessionId };
       }
       case "interview_close": {
@@ -771,35 +821,35 @@ import Hypercore from "hypercore";
 // src/paths.ts
 import os from "node:os";
 import path from "node:path";
-function hermesDataDir(home = os.homedir()) {
-  return path.join(home, ".hermes-p2p");
-}
-function hermesHome(home = os.homedir()) {
-  return path.join(home, ".hermes");
+function mcpP2pTalentDataDir(home = os.homedir()) {
+  return path.join(home, DATA_DIR_NAME);
 }
 function keysDir(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "keys");
+  return path.join(mcpP2pTalentDataDir(home), "keys");
 }
 function publicDriveDir(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "public_drive");
+  return path.join(mcpP2pTalentDataDir(home), "public_drive");
 }
 function stateDbPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "state.sqlite");
+  return path.join(mcpP2pTalentDataDir(home), "state.sqlite");
 }
 function configPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "config.json");
+  return path.join(mcpP2pTalentDataDir(home), "config.json");
 }
 function daemonPidPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "daemon.pid");
+  return path.join(mcpP2pTalentDataDir(home), "daemon.pid");
+}
+function dashboardTokenPath(home = os.homedir()) {
+  return path.join(mcpP2pTalentDataDir(home), "dashboard.token");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
-  return path.join(hermesDataDir(home), "daemon.sock");
+  if (process.platform === "win32") return PIPE_NAME;
+  return path.join(mcpP2pTalentDataDir(home), "daemon.sock");
 }
 
 // src/card-store.ts
 function cardBeeDir(home) {
-  return path2.join(hermesDataDir(home), "card");
+  return path2.join(mcpP2pTalentDataDir(home), "card");
 }
 async function openCardStore(home) {
   const dir = cardBeeDir(home);
@@ -932,10 +982,6 @@ import os2 from "node:os";
 import path3 from "node:path";
 import sodium3 from "sodium-native";
 var MASTER_KEY_BYTES = 32;
-var PASSPHRASE_ENV = "HERMES_P2P_PASSPHRASE";
-var BACKUP_PASSPHRASE_ENV = "HERMES_P2P_BACKUP_PASSPHRASE";
-var DISABLE_AUTO_WRAPPER_ENV = "HERMES_P2P_DISABLE_AUTO_WRAPPER";
-var SYSTEMD_CREDENTIAL_NAME = "hermes-p2p-talent-master";
 var KEYSTORE_FILE = "keystore.json";
 var SYSTEM_WRAPPER_FILE = "master.cred";
 var PASSPHRASE_WRAPPER_FILE = "master.passphrase.json";
@@ -1171,14 +1217,14 @@ function storeKeyringWrapper(home, key) {
     if (process.platform === "darwin") {
       return spawnSync(
         "security",
-        ["add-generic-password", "-U", "-s", "hermes-p2p-talent", "-a", account, "-w", key.toString("hex")],
+        ["add-generic-password", "-U", "-s", KEYRING_SERVICE, "-a", account, "-w", key.toString("hex")],
         { timeout: 5e3, stdio: "ignore" }
       ).status === 0;
     }
     if (process.platform === "linux") {
       return spawnSync(
         "secret-tool",
-        ["store", "--label=hermes-p2p-talent master key", "service", "hermes-p2p-talent", "account", account],
+        ["store", `--label=${KEYRING_LABEL}`, "service", KEYRING_SERVICE, "account", account],
         { input: key.toString("hex"), timeout: 5e3, stdio: ["pipe", "ignore", "ignore"] }
       ).status === 0;
     }
@@ -1193,7 +1239,7 @@ function loadKeyringWrapper(home) {
     if (process.platform === "darwin") {
       const result = spawnSync(
         "security",
-        ["find-generic-password", "-s", "hermes-p2p-talent", "-a", account, "-w"],
+        ["find-generic-password", "-s", KEYRING_SERVICE, "-a", account, "-w"],
         { encoding: "utf8", timeout: 5e3 }
       );
       return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
@@ -1201,7 +1247,7 @@ function loadKeyringWrapper(home) {
     if (process.platform === "linux") {
       const result = spawnSync(
         "secret-tool",
-        ["lookup", "service", "hermes-p2p-talent", "account", account],
+        ["lookup", "service", KEYRING_SERVICE, "account", account],
         { encoding: "utf8", timeout: 5e3 }
       );
       return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
@@ -1213,7 +1259,7 @@ function loadKeyringWrapper(home) {
 }
 function storePassphraseWrapper(home, key, passphrase) {
   ensureKeysDir(home);
-  const box = sealWithPassphrase(passphrase, key, "hermes-p2p-talent:master-key");
+  const box = sealWithPassphrase(passphrase, key, MASTER_KEY_AAD);
   writeFileAtomic(
     passphraseWrapperPath(home),
     `${JSON.stringify({ version: 1, ...box }, null, 2)}
@@ -1229,20 +1275,20 @@ function loadPassphraseWrapper(home, passphrase) {
   } catch {
     throw new KeystoreAuthError("keystore: invalid passphrase wrapper");
   }
-  const key = openWithPassphrase(passphrase, parsed, "hermes-p2p-talent:master-key");
+  const key = openWithPassphrase(passphrase, parsed, MASTER_KEY_AAD);
   if (key.length !== MASTER_KEY_BYTES) throw new KeystoreAuthError("keystore: invalid master key");
   return key;
 }
 function runtimeBaseDir() {
   if (process.env.XDG_RUNTIME_DIR) {
-    return path3.join(process.env.XDG_RUNTIME_DIR, "hermes-p2p-talent");
+    return path3.join(process.env.XDG_RUNTIME_DIR, APP_NAME);
   }
   let uid = "user";
   try {
     uid = String(os2.userInfo().uid);
   } catch {
   }
-  return path3.join(os2.tmpdir(), `hermes-p2p-talent-${uid}`);
+  return path3.join(os2.tmpdir(), `${APP_NAME}-${uid}`);
 }
 function runtimeMasterKeyPath(home) {
   const hash = crypto4.createHash("sha256").update(path3.resolve(home)).digest("hex").slice(0, 16);
@@ -1294,7 +1340,7 @@ function resolveMasterKeyInfo(home, options = {}) {
   if (fs2.existsSync(passphraseWrapperPath(home))) {
     if (!passphrase) {
       throw new KeystoreLockedError(
-        'keystore is locked: run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+        `keystore is locked: run "${APP_NAME} unlock" or set ${PASSPHRASE_ENV}`
       );
     }
     const key = loadPassphraseWrapper(home, passphrase);
@@ -1304,7 +1350,7 @@ function resolveMasterKeyInfo(home, options = {}) {
   }
   if (!options.create) {
     throw new KeystoreLockedError(
-      'keystore is not initialized: run "hermes-p2p-talent install" or "hermes-p2p-talent unlock"'
+      `keystore is not initialized: run "${APP_NAME} install" or "${APP_NAME} unlock"`
     );
   }
   if (!autoWrappersDisabled()) {
@@ -1323,7 +1369,7 @@ function resolveMasterKeyInfo(home, options = {}) {
     return { key, via: "created" };
   }
   throw new KeystoreLockedError(
-    'no OS keyring or systemd-creds available; run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+    `no OS keyring or systemd-creds available; run "${APP_NAME} unlock" or set ${PASSPHRASE_ENV}`
   );
 }
 function resolveMasterKey(home, options = {}) {
@@ -1668,11 +1714,11 @@ async function openRemoteDrive(options) {
   };
 }
 var PLAIN_TEXT_EXTENSIONS = /\.(md|json|txt|ya?ml|csv)$/i;
-function encodeFetchedFile(path10, data) {
-  if (PLAIN_TEXT_EXTENSIONS.test(path10)) {
-    return { path: path10, content: data.toString("utf8"), encoding: "utf8" };
+function encodeFetchedFile(path11, data) {
+  if (PLAIN_TEXT_EXTENSIONS.test(path11)) {
+    return { path: path11, content: data.toString("utf8"), encoding: "utf8" };
   }
-  return { path: path10, content: data.toString("base64"), encoding: "base64" };
+  return { path: path11, content: data.toString("base64"), encoding: "base64" };
 }
 function withTimeout(promise, timeoutMs, message) {
   let timer;
@@ -1727,6 +1773,7 @@ async function fetchPortfolioPaths(drive, paths, timeoutMs = 15e3) {
 
 // src/feed.ts
 function recordFeedItem(db, pubkey, filePath, publishedAt, seenAt = Date.now()) {
+  const existing = db.prepare("SELECT 1 FROM feed_items WHERE pubkey = ? AND path = ?").get(pubkey, filePath);
   db.prepare(
     `INSERT INTO feed_items (pubkey, path, published_at, seen_at)
      VALUES (?, ?, ?, ?)
@@ -1734,6 +1781,7 @@ function recordFeedItem(db, pubkey, filePath, publishedAt, seenAt = Date.now()) 
        published_at = excluded.published_at,
        seen_at = excluded.seen_at`
   ).run(pubkey, filePath, publishedAt, seenAt);
+  return existing === void 0;
 }
 function getFeedUpdates(db, sinceTimestamp) {
   if (typeof sinceTimestamp !== "number" || !Number.isFinite(sinceTimestamp)) {
@@ -1769,6 +1817,21 @@ function parseSearchRow(row) {
 }
 function scoreCard(card) {
   return card.tier === "premium_annual" ? PREMIUM_SCORE_BONUS : 0;
+}
+function listActiveSearches(db) {
+  const rows = db.prepare("SELECT * FROM searches WHERE stopped_at IS NULL ORDER BY created_at ASC, rowid ASC").all();
+  return rows.map((row) => {
+    const session = parseSearchRow(row);
+    return {
+      search_id: session.id,
+      active: true,
+      skills: session.skills,
+      entity_type: session.entityType,
+      include_demo: session.includeDemo,
+      topics: session.topics,
+      created_at: session.createdAt
+    };
+  });
 }
 var SearchFunnel = class {
   constructor(options) {
@@ -1844,6 +1907,10 @@ var SearchFunnel = class {
     }
     return [...skills].sort();
   }
+  /** Lists active (not stopped) search sessions in creation order. */
+  listActive() {
+    return listActiveSearches(this.options.db);
+  }
   /** Releases topic leases on daemon shutdown without ending active search sessions. */
   shutdown() {
     for (const leases of this.leases.values()) {
@@ -1890,6 +1957,11 @@ var SearchFunnel = class {
             `INSERT INTO search_candidates (search_id, pubkey, matched, score, first_seen_at, reported)
                VALUES (?, ?, 1, ?, ?, 0)`
           ).run(session.id, card.pubkey, evaluation.score, now);
+          this.options.onEvent?.({
+            type: "search_candidate",
+            search_id: session.id,
+            pubkey: card.pubkey
+          });
         }
         candidatesUpdated += 1;
       } else if (existing && existing.matched === 1) {
@@ -2301,7 +2373,20 @@ var SubscriptionService = class {
           if (!data) continue;
           const metadata = metadataEntry?.value?.metadata;
           const publishedAt = metadata && typeof metadata.published_at === "number" ? metadata.published_at : this.now();
-          recordFeedItem(this.options.db, entry.pubkey, filePath, publishedAt, this.now());
+          const inserted = recordFeedItem(
+            this.options.db,
+            entry.pubkey,
+            filePath,
+            publishedAt,
+            this.now()
+          );
+          if (inserted) {
+            this.options.onEvent?.({
+              type: "feed_item",
+              pubkey: entry.pubkey,
+              path: filePath
+            });
+          }
           synced += 1;
         } catch {
         }
@@ -2505,7 +2590,7 @@ function readConfig(home = os3.homedir()) {
   }
 }
 function writeConfig(home, config) {
-  const dir = hermesDataDir(home);
+  const dir = mcpP2pTalentDataDir(home);
   fs6.mkdirSync(dir, { recursive: true, mode: 448 });
   const file = configPath(home);
   fs6.writeFileSync(file, `${JSON.stringify(config, null, 2)}
@@ -2753,7 +2838,7 @@ import os5 from "node:os";
 import path6 from "node:path";
 var KEY_FILE = "identity.json";
 var PORTFOLIO_KEY_FILE = "portfolio-drive.json";
-var BACKUP_AAD = "hermes-p2p-talent:keys-backup";
+var BACKUP_AAD2 = KEYS_BACKUP_AAD;
 function chmodSafe2(target, mode) {
   try {
     fs7.chmodSync(target, mode);
@@ -2820,7 +2905,7 @@ function readLegacyPortfolioKey(home) {
 function exportKeys(home, outputPath, passphrase) {
   if (!fs7.existsSync(identityFilePath(home)) && !fs7.existsSync(path6.join(keysDir(home), "keystore.json"))) {
     throw new Error(
-      `no node key found in ${keysDir(home)}; start the daemon or run "hermes-p2p-talent install" first`
+      `no node key found in ${keysDir(home)}; start the daemon or run "${APP_NAME} install" first`
     );
   }
   const masterKey = resolveMasterKey(home, { create: false });
@@ -2828,7 +2913,7 @@ function exportKeys(home, outputPath, passphrase) {
   const identity = storedIdentity ? parseKeyFile(storedIdentity.toString("utf8")) : fs7.existsSync(identityFilePath(home)) ? parseKeyFile(fs7.readFileSync(identityFilePath(home), "utf8")) : null;
   if (!identity) {
     throw new Error(
-      `no node key found in ${keysDir(home)}; start the daemon or run "hermes-p2p-talent install" first`
+      `no node key found in ${keysDir(home)}; start the daemon or run "${APP_NAME} install" first`
     );
   }
   const storedPortfolio = readKeystoreEntry(home, "portfolioDrive", masterKey);
@@ -2840,10 +2925,10 @@ function exportKeys(home, outputPath, passphrase) {
     },
     ...portfolioDrive?.encryptionKey ? { portfolioDrive: { encryptionKey: portfolioDrive.encryptionKey } } : {}
   };
-  const box = sealWithPassphrase(passphrase, Buffer.from(JSON.stringify(payload), "utf8"), BACKUP_AAD);
+  const box = sealWithPassphrase(passphrase, Buffer.from(JSON.stringify(payload), "utf8"), BACKUP_AAD2);
   const backup = JSON.stringify(
     {
-      format: "hermes-p2p-talent-keys-backup",
+      format: KEYS_BACKUP_FORMAT,
       version: 2,
       exported_at: (/* @__PURE__ */ new Date()).toISOString(),
       pubkey: identity.pubkey,
@@ -2861,10 +2946,10 @@ function exportKeys(home, outputPath, passphrase) {
 }
 function openKeysBackup(filePath, passphrase) {
   const raw = JSON.parse(fs7.readFileSync(filePath, "utf8"));
-  if (raw.format !== "hermes-p2p-talent-keys-backup" || raw.version !== 2 || !raw.encryption) {
+  if (raw.format !== KEYS_BACKUP_FORMAT || raw.version !== 2 || !raw.encryption) {
     throw new Error("unsupported keys backup format");
   }
-  const plaintext = openWithPassphrase(passphrase, raw.encryption, BACKUP_AAD);
+  const plaintext = openWithPassphrase(passphrase, raw.encryption, BACKUP_AAD2);
   return JSON.parse(plaintext.toString("utf8"));
 }
 
@@ -2872,8 +2957,6 @@ function openKeysBackup(filePath, passphrase) {
 import crypto7 from "node:crypto";
 import fs8 from "node:fs";
 import path7 from "node:path";
-var BACKUP_FORMAT = "hermes-p2p-talent-backup";
-var BACKUP_AAD2 = "hermes-p2p-talent:backup";
 var EXCLUDED_ROOT_FILES = /* @__PURE__ */ new Set(["daemon.sock", "daemon.pid"]);
 function chmodSafe3(target, mode) {
   try {
@@ -2925,7 +3008,7 @@ function writeFileAtomic2(target, content) {
 }
 function exportBackup(home, outputPath, passphrase) {
   if (passphrase.length === 0) throw new Error("backup passphrase must not be empty");
-  const dataDir = hermesDataDir(home);
+  const dataDir = mcpP2pTalentDataDir(home);
   if (!fs8.existsSync(dataDir)) throw new Error(`node data directory not found: ${dataDir}`);
   const masterKey = resolveMasterKey(home, { create: false });
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -2939,7 +3022,7 @@ function exportBackup(home, outputPath, passphrase) {
   const box = sealWithPassphrase(
     passphrase,
     Buffer.from(JSON.stringify(payload), "utf8"),
-    BACKUP_AAD2
+    BACKUP_AAD
   );
   const backup = {
     format: BACKUP_FORMAT,
@@ -2968,7 +3051,7 @@ function importBackup(home, inputPath, passphrase) {
   if (parsed.format !== BACKUP_FORMAT || parsed.version !== 1 || !parsed.encryption) {
     throw new Error("unsupported backup format");
   }
-  const plaintext = openWithPassphrase(passphrase, parsed.encryption, BACKUP_AAD2);
+  const plaintext = openWithPassphrase(passphrase, parsed.encryption, BACKUP_AAD);
   const payload = JSON.parse(plaintext.toString("utf8"));
   if (payload.version !== 1 || typeof payload.masterKey !== "string" || !payload.files) {
     throw new Error("invalid backup payload");
@@ -2981,8 +3064,8 @@ function importBackup(home, inputPath, passphrase) {
       throw new Error(`invalid backup entry: ${relative}`);
     }
   }
-  const dataDir = hermesDataDir(home);
-  const tempDir = path7.join(home, `.hermes-p2p.import-${crypto7.randomBytes(6).toString("hex")}`);
+  const dataDir = mcpP2pTalentDataDir(home);
+  const tempDir = path7.join(home, `${IMPORT_TEMP_PREFIX}${crypto7.randomBytes(6).toString("hex")}`);
   fs8.mkdirSync(tempDir, { recursive: true, mode: 448 });
   chmodSafe3(tempDir, 448);
   try {
@@ -3000,7 +3083,7 @@ function importBackup(home, inputPath, passphrase) {
   if (fs8.existsSync(dataDir)) {
     previousBackupPath = path7.join(
       home,
-      `.hermes-p2p.pre-import-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`
+      `${PRE_IMPORT_BACKUP_PREFIX}${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`
     );
     fs8.renameSync(dataDir, previousBackupPath);
   }
@@ -3026,9 +3109,6 @@ import { spawn } from "node:child_process";
 import crypto8 from "node:crypto";
 import http from "node:http";
 import os6 from "node:os";
-var LOGIN_TOKEN_ENV = "HERMES_P2P_TOKEN";
-var BILLING_URL_ENV = "HERMES_P2P_BILLING_URL";
-var ISSUER_PUBKEYS_ENV = "HERMES_P2P_ISSUER_PUBKEYS";
 var DEFAULT_BILLING_URL = "https://api.hermes-p2p.net";
 function billingUrlFor(home = os6.homedir(), env = process.env) {
   const fromEnv = env[BILLING_URL_ENV];
@@ -3416,7 +3496,8 @@ async function syncBlindPeerInbox(options) {
     if (verified.envelope.type !== INBOX_ENVELOPE_TYPE) continue;
     const stored = storeInboxEnvelope(verified.envelope, {
       recipient: { publicKey: options.holder.publicKey, secretKey: options.holder.secretKey },
-      db: options.db
+      db: options.db,
+      onStored: options.onStored
     });
     if (stored) received += 1;
   }
@@ -3434,7 +3515,8 @@ async function syncAllBlindPeerInboxes(options) {
         db: options.db,
         nonceStore: options.nonceStore,
         fetchImpl: options.fetchImpl,
-        nowSeconds: options.nowSeconds
+        nowSeconds: options.nowSeconds,
+        onStored: options.onStored
       });
       received += result.received;
     } catch {
@@ -3489,6 +3571,7 @@ var RpcServer = class {
   }
   socketPath;
   handlers = /* @__PURE__ */ new Map();
+  connections = /* @__PURE__ */ new Set();
   server;
   closing = false;
   handle(method, handler) {
@@ -3521,6 +3604,8 @@ var RpcServer = class {
     this.closing = true;
     const server = this.server;
     this.server = void 0;
+    for (const socket of this.connections) socket.destroy();
+    this.connections.clear();
     if (server) {
       await new Promise((resolve) => server.close(() => resolve()));
     }
@@ -3531,7 +3616,23 @@ var RpcServer = class {
       }
     }
   }
+  /** Sends a JSON-RPC notification (no id) to every connected client. */
+  broadcast(method, params) {
+    const payload = `${JSON.stringify({ jsonrpc: "2.0", method, params })}
+`;
+    for (const socket of this.connections) {
+      if (!socket.destroyed && socket.writable) socket.write(payload);
+    }
+  }
+  /** Invokes a registered handler in-process without a socket round trip. */
+  async invoke(method, params) {
+    const handler = this.handlers.get(method);
+    if (!handler) throw new RpcError(-32601, `Method not found: ${method}`);
+    return await handler(params);
+  }
   onConnection(socket) {
+    this.connections.add(socket);
+    socket.once("close", () => this.connections.delete(socket));
     let buffer = "";
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
@@ -3653,19 +3754,513 @@ var RpcClient = class {
       });
     });
   }
+  /**
+   * Opens a persistent connection and invokes `onEvent` for every server
+   * notification sent with the `event` method. Returns an unsubscribe function.
+   */
+  subscribe(onEvent) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let buffer = "";
+      const socket = net.connect(this.socketPath);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(new Error(`RPC subscribe timed out: ${this.socketPath}`));
+      }, this.timeoutMs);
+      timer.unref?.();
+      socket.setEncoding("utf8");
+      socket.once("error", (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        if (error.code === "ENOENT" || error.code === "ECONNREFUSED") {
+          reject(new DaemonUnavailableError(`daemon unavailable at ${this.socketPath}`));
+        } else {
+          reject(error);
+        }
+      });
+      socket.once("connect", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(() => socket.destroy());
+      });
+      socket.on("data", (chunk) => {
+        buffer += chunk;
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+          if (!line) continue;
+          let message;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (message.id === void 0 && message.method === "event") {
+            onEvent(message.params);
+          }
+        }
+      });
+    });
+  }
 };
 
 // src/daemon/daemon.ts
-import crypto10 from "node:crypto";
-import fs10 from "node:fs";
+import crypto12 from "node:crypto";
+import fs11 from "node:fs";
 import os7 from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 import c from "compact-encoding";
 import Corestore4 from "corestore";
 import Hypercore2 from "hypercore";
 import Hyperdrive4 from "hyperdrive";
 import Hyperswarm from "hyperswarm";
 import Protomux from "protomux";
+
+// src/dashboard/server.ts
+import crypto11 from "node:crypto";
+import http2 from "node:http";
+
+// src/dashboard/token.ts
+import crypto10 from "node:crypto";
+import fs10 from "node:fs";
+import path9 from "node:path";
+var TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+var DashboardTokenStore = class {
+  constructor(tokenPath) {
+    this.tokenPath = tokenPath;
+  }
+  tokenPath;
+  /** Returns the current token, creating or rotating the file when missing or invalid. */
+  ensure() {
+    const existing = this.readExisting();
+    if (existing) return existing;
+    return this.rotate();
+  }
+  /** Generates a new random token and persists it with mode 0600. */
+  rotate() {
+    const token = crypto10.randomBytes(32).toString("hex");
+    fs10.mkdirSync(path9.dirname(this.tokenPath), { recursive: true, mode: 448 });
+    fs10.writeFileSync(this.tokenPath, `${token}
+`, { mode: 384 });
+    fs10.chmodSync(this.tokenPath, 384);
+    return token;
+  }
+  readExisting() {
+    try {
+      const value = fs10.readFileSync(this.tokenPath, "utf8").trim();
+      return TOKEN_PATTERN.test(value) ? value : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+};
+
+// src/dashboard/server.ts
+var DASHBOARD_HOST = "127.0.0.1";
+var DASHBOARD_READ_METHODS = [
+  "node_status",
+  "get_profile",
+  "inbox_get",
+  "interview_list_pending",
+  "search_list",
+  "search_status",
+  "get_feed_updates"
+];
+var DASHBOARD_ACTION_METHODS = ["interview_record_consent", "search_stop"];
+var DASHBOARD_ALLOWED_METHODS = /* @__PURE__ */ new Set([
+  ...DASHBOARD_READ_METHODS,
+  ...DASHBOARD_ACTION_METHODS
+]);
+var MAX_BODY_BYTES = 64 * 1024;
+function dashboardPortFromEnv(env = process.env) {
+  const raw = env[DASHBOARD_PORT_ENV];
+  if (raw === void 0 || raw.trim() === "") return 0;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`${DASHBOARD_PORT_ENV} must be an integer port between 0 and 65535`);
+  }
+  return port;
+}
+var DashboardHttpError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+    this.name = "DashboardHttpError";
+  }
+  status;
+};
+function sendJson(res, status, body) {
+  if (res.headersSent) return;
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+  });
+  res.end(JSON.stringify(body));
+}
+function sendHtml(res, status, html) {
+  if (res.headersSent) return;
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store"
+  });
+  res.end(html);
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function isDaemonUnavailable(error) {
+  if (error instanceof DaemonUnavailableError) return true;
+  if (error && typeof error === "object" && error.code === "DAEMON_UNAVAILABLE") {
+    return true;
+  }
+  return error instanceof Error && /daemon unavailable/i.test(error.message);
+}
+function isAuthorized(req, tokenStore) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const provided = Buffer.from(header.slice("Bearer ".length).trim(), "utf8");
+  const expected = Buffer.from(tokenStore.ensure(), "utf8");
+  return provided.length === expected.length && crypto11.timingSafeEqual(provided, expected);
+}
+async function readJsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.byteLength;
+    if (size > MAX_BODY_BYTES) throw new DashboardHttpError(413, "request body too large");
+    chunks.push(buffer);
+  }
+  if (size === 0) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new DashboardHttpError(400, "invalid JSON body");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new DashboardHttpError(400, "JSON body must be an object");
+  }
+  return parsed;
+}
+function parseSince(value) {
+  if (value === null || value.trim() === "") return 0;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) throw new DashboardHttpError(400, "since must be a number");
+  return parsed;
+}
+var DASHBOARD_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P Talent Dashboard</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; max-width: 960px; }
+  section { border: 1px solid #ccc; border-radius: 6px; padding: 12px 16px; margin: 16px 0; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #f6f6f6; padding: 8px; }
+  #error { color: #a00; font-weight: 600; margin: 12px 0; }
+  button { margin-right: 6px; }
+</style>
+</head>
+<body>
+<h1>P2P Talent Dashboard</h1>
+<p>Local loopback dashboard. Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code>.</p>
+<p><input id="token" type="password" size="72" placeholder="dashboard token"> <button id="load" type="button">Load</button></p>
+<div id="error" hidden></div>
+<section>
+  <h2>Profile</h2>
+  <pre id="profile">(load the dashboard to view the profile)</pre>
+</section>
+<section>
+  <h2>Inbox</h2>
+  <pre id="inbox">(load the dashboard to view Inbox messages)</pre>
+</section>
+<section>
+  <h2>Pending consents</h2>
+  <div id="interviews"></div>
+</section>
+<section>
+  <h2>Search</h2>
+  <div id="searches"></div>
+</section>
+<section>
+  <h2>Feed</h2>
+  <pre id="feed">(load the dashboard to view feed updates)</pre>
+</section>
+<script>
+(function () {
+  var tokenInput = document.getElementById('token');
+  var errorBox = document.getElementById('error');
+
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.hidden = false;
+  }
+  function clearError() {
+    errorBox.hidden = true;
+    errorBox.textContent = '';
+  }
+  function api(path, options) {
+    options = options || {};
+    var headers = { Authorization: 'Bearer ' + tokenInput.value.trim() };
+    if (options.body) headers['Content-Type'] = 'application/json';
+    return fetch(path, {
+      method: options.method || 'GET',
+      headers: headers,
+      body: options.body
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        if (response.status === 503) throw new Error('Daemon unavailable: ' + text);
+        if (!response.ok) throw new Error(text || ('Request failed: ' + response.status));
+        return text ? JSON.parse(text) : null;
+      });
+    });
+  }
+  function renderText(id, value) {
+    document.getElementById(id).textContent = JSON.stringify(value, null, 2);
+  }
+  function actionButton(label, handler) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', function () {
+      handler().then(loadAll).catch(function (error) { showError(error.message); });
+    });
+    return button;
+  }
+  function renderSearches(searches) {
+    var list = document.getElementById('searches');
+    list.innerHTML = '';
+    if (!searches.length) {
+      list.textContent = 'No active searches.';
+      return;
+    }
+    searches.forEach(function (search) {
+      var row = document.createElement('div');
+      row.textContent = search.search_id + ' \u2014 skills: ' + search.skills.join(', ');
+      row.appendChild(actionButton('Stop search', function () {
+        return api('/api/search/stop', {
+          method: 'POST',
+          body: JSON.stringify({ search_id: search.search_id })
+        });
+      }));
+      list.appendChild(row);
+      api('/api/search/' + encodeURIComponent(search.search_id)).then(function (status) {
+        var details = document.createElement('pre');
+        details.textContent = JSON.stringify(status, null, 2);
+        list.appendChild(details);
+      }).catch(function (error) { showError(error.message); });
+    });
+  }
+  function renderInterviews(sessions) {
+    var list = document.getElementById('interviews');
+    list.innerHTML = '';
+    if (!sessions.length) {
+      list.textContent = 'No pending interview consents.';
+      return;
+    }
+    sessions.forEach(function (session) {
+      var row = document.createElement('div');
+      row.textContent = session.session_id + ' \u2014 peer ' + session.peer_pubkey + ' (' + session.state + ') ';
+      row.appendChild(actionButton('Grant', function () {
+        return api('/api/consent', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: session.session_id, granted: true })
+        });
+      }));
+      row.appendChild(actionButton('Deny', function () {
+        return api('/api/consent', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: session.session_id, granted: false })
+        });
+      }));
+      list.appendChild(row);
+    });
+  }
+  function loadAll() {
+    clearError();
+    return Promise.all([
+      api('/api/profile').then(function (value) { renderText('profile', value); }),
+      api('/api/inbox').then(function (value) { renderText('inbox', value); }),
+      api('/api/feed').then(function (value) { renderText('feed', value); }),
+      api('/api/interviews').then(function (value) { renderInterviews(value.sessions || []); }),
+      api('/api/search').then(function (value) { renderSearches(value.searches || []); })
+    ]).catch(function (error) {
+      showError(error.message);
+      document.getElementById('profile').textContent =
+        'Daemon unavailable: could not load node data.';
+    });
+  }
+  document.getElementById('load').addEventListener('click', loadAll);
+})();
+</script>
+</body>
+</html>`;
+async function handleRequest(req, res, tokenStore, invoke) {
+  if (!isAuthorized(req, tokenStore)) {
+    sendJson(res, 401, { error: "unauthorized" });
+    return;
+  }
+  const respond = async (run) => {
+    try {
+      const data = await run();
+      sendJson(res, 200, data);
+    } catch (error) {
+      if (isDaemonUnavailable(error)) {
+        sendJson(res, 503, { error: "daemon unavailable", message: errorMessage(error) });
+      } else if (error instanceof DashboardHttpError) {
+        sendJson(res, error.status, { error: error.message });
+      } else {
+        sendJson(res, 500, { error: errorMessage(error) });
+      }
+    }
+  };
+  const method = req.method ?? "GET";
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const pathname = url.pathname;
+  if (method === "GET") {
+    if (pathname === "/") {
+      sendHtml(res, 200, DASHBOARD_HTML);
+      return;
+    }
+    if (pathname === "/api/status") {
+      await respond(() => invoke("node_status"));
+      return;
+    }
+    if (pathname === "/api/profile") {
+      await respond(() => invoke("get_profile", {}));
+      return;
+    }
+    if (pathname === "/api/inbox") {
+      let since;
+      try {
+        since = parseSince(url.searchParams.get("since"));
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) });
+        return;
+      }
+      await respond(() => invoke("inbox_get", { since_timestamp: since }));
+      return;
+    }
+    if (pathname === "/api/interviews") {
+      await respond(() => invoke("interview_list_pending", {}));
+      return;
+    }
+    if (pathname === "/api/search") {
+      await respond(() => invoke("search_list"));
+      return;
+    }
+    if (pathname.startsWith("/api/search/")) {
+      const searchId = decodeURIComponent(pathname.slice("/api/search/".length));
+      if (!searchId) {
+        sendJson(res, 400, { error: "search_id is required" });
+        return;
+      }
+      await respond(() => invoke("search_status", { search_id: searchId }));
+      return;
+    }
+    if (pathname === "/api/feed") {
+      let since;
+      try {
+        since = parseSince(url.searchParams.get("since"));
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) });
+        return;
+      }
+      await respond(() => invoke("get_feed_updates", { since_timestamp: since }));
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+    return;
+  }
+  if (method === "POST") {
+    if (pathname === "/api/consent") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      const sessionId = body.session_id;
+      const granted = body.granted;
+      if (typeof sessionId !== "string" || sessionId.length === 0 || typeof granted !== "boolean") {
+        sendJson(res, 400, { error: "session_id (string) and granted (boolean) are required" });
+        return;
+      }
+      await respond(
+        () => invoke("interview_record_consent", { session_id: sessionId, granted })
+      );
+      return;
+    }
+    if (pathname === "/api/search/stop") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      const searchId = body.search_id;
+      if (typeof searchId !== "string" || searchId.length === 0) {
+        sendJson(res, 400, { error: "search_id (string) is required" });
+        return;
+      }
+      await respond(() => invoke("search_stop", { search_id: searchId }));
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+    return;
+  }
+  sendJson(res, 405, { error: "method not allowed" });
+}
+async function startDashboardServer(options) {
+  const host = options.host ?? DASHBOARD_HOST;
+  if (host !== DASHBOARD_HOST) {
+    throw new Error(`dashboard must listen only on ${DASHBOARD_HOST}, refusing host ${host}`);
+  }
+  const tokenStore = options.tokenStore ?? new DashboardTokenStore(dashboardTokenPath(options.home));
+  tokenStore.ensure();
+  const port = options.port ?? dashboardPortFromEnv();
+  const invoke = async (method, params) => {
+    if (!DASHBOARD_ALLOWED_METHODS.has(method)) {
+      throw new DashboardHttpError(403, `method not allowed in the dashboard: ${method}`);
+    }
+    return await options.dispatch(method, params);
+  };
+  const server = http2.createServer((req, res) => {
+    void handleRequest(req, res, tokenStore, invoke).catch((error) => {
+      sendJson(res, 500, { error: errorMessage(error) });
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  return {
+    url: `http://${host}:${address.port}`,
+    port: address.port,
+    tokenPath: tokenStore.tokenPath,
+    close: () => new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    })
+  };
+}
 
 // src/tools.ts
 import { z as z4 } from "zod";
@@ -3772,6 +4367,11 @@ var TOOL_DEFINITIONS = [
     shape: { session_id: z4.string().min(1) }
   },
   {
+    name: "interview_record_consent",
+    description: "Record the candidate owner consent decision (granted true or false) for a pending interview session owned by this node.",
+    shape: { session_id: z4.string().min(1), granted: z4.boolean() }
+  },
+  {
     name: "inbox_get",
     description: "Read local Inbox messages received after since_timestamp (ms).",
     shape: { since_timestamp: z4.number() }
@@ -3796,12 +4396,12 @@ function buildNodeStatus(input) {
     topics: [...new Set(input.topics)].sort(),
     peers: [...new Set(input.peers)].sort(),
     version: input.version ?? VERSION,
-    premium: input.premium
+    premium: input.premium,
+    ...input.dashboardUrl ? { dashboard_url: input.dashboardUrl } : {}
   };
 }
 
 // src/daemon/daemon.ts
-var APP_PROTOCOL = "hermes-p2p/1";
 var Daemon = class {
   home;
   socketPath;
@@ -3811,6 +4411,9 @@ var Daemon = class {
   masterKey;
   rpc;
   started = false;
+  dashboardToken;
+  dashboard;
+  dashboardUrl;
   cardsCache;
   nonceStore;
   interviewService;
@@ -3862,7 +4465,8 @@ var Daemon = class {
         secretKey: this.identity.secretKey
       },
       nonceStore: this.nonceStore,
-      sendEnvelope: (targetPubkey, envelope) => this.sendEnvelopeToPeer(targetPubkey, envelope)
+      sendEnvelope: (targetPubkey, envelope) => this.sendEnvelopeToPeer(targetPubkey, envelope),
+      onEvent: (event) => this.emitEvent(event)
     });
     this.trustedIssuerPubkeys = this.loadTrustedIssuerPubkeys();
     const rpc = new RpcServer(this.socketPath);
@@ -3875,10 +4479,27 @@ var Daemon = class {
     }
     this.rpc = rpc;
     this.started = true;
+    this.dashboardToken = new DashboardTokenStore(dashboardTokenPath(this.home));
+    this.dashboardToken.ensure();
+    try {
+      this.dashboard = await startDashboardServer({
+        home: this.home,
+        dispatch: (method, params) => rpc.invoke(method, params),
+        tokenStore: this.dashboardToken
+      });
+      this.dashboardUrl = this.dashboard.url;
+    } catch (error) {
+      this.started = false;
+      this.rpc = void 0;
+      await rpc.close().catch(() => {
+      });
+      this.db.close();
+      throw error;
+    }
     const pidFile = daemonPidPath(this.home);
     try {
-      fs10.mkdirSync(path9.dirname(pidFile), { recursive: true, mode: 448 });
-      fs10.writeFileSync(pidFile, `${process.pid}
+      fs11.mkdirSync(path10.dirname(pidFile), { recursive: true, mode: 448 });
+      fs11.writeFileSync(pidFile, `${process.pid}
 `, { mode: 384 });
     } catch {
     }
@@ -3959,10 +4580,16 @@ var Daemon = class {
       this.corestore = void 0;
     }
     this.portfolioEncryptionKey = void 0;
+    if (this.dashboard) {
+      await this.dashboard.close().catch(() => {
+      });
+      this.dashboard = void 0;
+    }
+    this.dashboardUrl = void 0;
     await this.rpc?.close();
     this.rpc = void 0;
     try {
-      fs10.rmSync(daemonPidPath(this.home), { force: true });
+      fs11.rmSync(daemonPidPath(this.home), { force: true });
     } catch {
     }
     this.db.close();
@@ -3973,7 +4600,8 @@ var Daemon = class {
       topics: this.topicManager?.topics() ?? [],
       peers: [...this.peers.keys()],
       version: this.version,
-      premium: this.isPremium()
+      premium: this.isPremium(),
+      dashboardUrl: this.dashboardUrl
     });
   }
   isPremium() {
@@ -3983,6 +4611,16 @@ var Daemon = class {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
       holderPubkey: this.identity.pubkey
     }).valid;
+  }
+  emitEvent(event) {
+    this.rpc?.broadcast("event", event);
+  }
+  emitInboxStored(message) {
+    this.emitEvent({
+      type: "inbox_message",
+      id: message.id,
+      from_pubkey: message.from_pubkey
+    });
   }
   loadTrustedIssuerPubkeys() {
     return trustedIssuerPubkeysFor(this.home);
@@ -4001,6 +4639,7 @@ var Daemon = class {
     rpc.handle("get_profile", (params) => this.handleGetProfile(params));
     rpc.handle("search_start", (params) => this.handleSearchStart(params));
     rpc.handle("search_status", (params) => this.handleSearchStatus(params));
+    rpc.handle("search_list", () => this.handleSearchList());
     rpc.handle("search_stop", (params) => this.handleSearchStop(params));
     rpc.handle("publish_card", (params) => this.handlePublishCard(params));
     rpc.handle("sync_portfolio_drive", (params) => this.handleSyncPortfolioDrive(params));
@@ -4010,6 +4649,7 @@ var Daemon = class {
     rpc.handle("interview_send", (params) => this.handleInterviewSend(params));
     rpc.handle("interview_poll", (params) => this.handleInterviewPoll(params));
     rpc.handle("interview_record_consent", (params) => this.handleInterviewRecordConsent(params));
+    rpc.handle("interview_list_pending", () => this.handleInterviewListPending());
     rpc.handle("connect_blind_peer", (params) => this.handleConnectBlindPeer(params));
     rpc.handle("fetch_portfolio", (params) => this.handleFetchPortfolio(params));
     rpc.handle("follow_peer", (params) => this.handleFollowPeer(params));
@@ -4108,7 +4748,7 @@ var Daemon = class {
       "connect_blind_peer"
     ).parse(params);
     const stored = parseStoredEntitlement(this.db, this.masterKey);
-    if (!stored) throw new Error('Premium credential required: run "hermes-p2p-talent login" first');
+    if (!stored) throw new Error(`Premium credential required: run "${APP_NAME} login" first`);
     const verification = verifyPremiumCredential(stored.premium_credential, {
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
       holderPubkey: this.identity.pubkey
@@ -4151,7 +4791,8 @@ var Daemon = class {
       holder,
       credential: verification.credential,
       db: this.db,
-      nonceStore: this.nonceStore
+      nonceStore: this.nonceStore,
+      onStored: (message) => this.emitInboxStored(message)
     });
     deleteMetaValue(this.db, "blind_sync_pending");
     this.blindSyncFailures = 0;
@@ -4259,7 +4900,8 @@ var Daemon = class {
       },
       credential: verification.credential,
       db: this.db,
-      nonceStore: this.nonceStore
+      nonceStore: this.nonceStore,
+      onStored: (message) => this.emitInboxStored(message)
     });
   }
   async handleInboxGet(params) {
@@ -4306,6 +4948,9 @@ var Daemon = class {
     }
     return this.interviewService.recordOwnerConsent(input.session_id, input.granted);
   }
+  handleInterviewListPending() {
+    return { sessions: this.interviewService.listPendingConsent() };
+  }
   async handleSearchStart(params) {
     const input = toolInputSchema("search_start").parse(params);
     await this.ensureNetwork();
@@ -4322,7 +4967,7 @@ var Daemon = class {
     for (const peer of this.peers.values()) {
       this.sendAppMessage(peer, {
         type: "card_request",
-        request_id: crypto10.randomUUID(),
+        request_id: crypto12.randomUUID(),
         include_demo: includeDemo,
         skills
       });
@@ -4332,6 +4977,9 @@ var Daemon = class {
     const { search_id } = toolInputSchema("search_status").parse(params);
     if (!this.searchFunnel) throw new Error(`search is not active: ${search_id}`);
     return this.searchFunnel.status(search_id);
+  }
+  handleSearchList() {
+    return { searches: listActiveSearches(this.db) };
   }
   async handleSearchStop(params) {
     const { search_id } = toolInputSchema("search_stop").parse(params);
@@ -4448,7 +5096,7 @@ var Daemon = class {
     return this.storagePromise;
   }
   async setupStorage() {
-    fs10.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
+    fs11.mkdirSync(publicDriveDir(this.home), { recursive: true, mode: 448 });
     const store = new Corestore4(publicDriveDir(this.home));
     await store.ready();
     this.corestore = store;
@@ -4497,7 +5145,8 @@ var Daemon = class {
       topics,
       cards: this.cardsCache,
       trustedIssuerPubkeys: this.trustedIssuerPubkeys,
-      revalidateCard: (pubkey) => this.requestCardFromPeer(pubkey)
+      revalidateCard: (pubkey) => this.requestCardFromPeer(pubkey),
+      onEvent: (event) => this.emitEvent(event)
     });
     this.searchFunnel.resumeActive();
     this.subscriptionService = new SubscriptionService({
@@ -4505,7 +5154,8 @@ var Daemon = class {
       masterKey: this.masterKey,
       store,
       transport: new SwarmFollowTransport(swarm, { replicateConnections: false }),
-      trustedIssuerPubkeys: this.trustedIssuerPubkeys
+      trustedIssuerPubkeys: this.trustedIssuerPubkeys,
+      onEvent: (event) => this.emitEvent(event)
     });
     void this.subscriptionService.resumeFollows().catch(() => {
     });
@@ -4515,7 +5165,7 @@ var Daemon = class {
     if (cached && /^[0-9a-f]{64}$/.test(cached)) return cached;
     if (this.peers.size === 0) return null;
     return new Promise((resolve) => {
-      const requestId = crypto10.randomUUID();
+      const requestId = crypto12.randomUUID();
       const timer = setTimeout(() => {
         this.pendingDriveKeyRequests.delete(requestId);
         resolve(null);
@@ -4568,7 +5218,7 @@ var Daemon = class {
           peer.opened = true;
           this.sendAppMessage(peer, {
             type: "card_request",
-            request_id: crypto10.randomUUID(),
+            request_id: crypto12.randomUUID(),
             include_demo: this.demoRequested,
             skills: this.activeSkills()
           });
@@ -4689,7 +5339,8 @@ var Daemon = class {
             publicKey: this.identity.publicKey,
             secretKey: this.identity.secretKey
           },
-          db: this.db
+          db: this.db,
+          onStored: (message2) => this.emitInboxStored(message2)
         });
         return;
       }
@@ -4722,7 +5373,7 @@ var Daemon = class {
     const peer = this.peers.get(pubkey);
     if (!peer || !peer.opened) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const requestId = crypto10.randomUUID();
+      const requestId = crypto12.randomUUID();
       const timer = setTimeout(() => {
         this.pendingCardRequests.delete(requestId);
         resolve(null);
@@ -4747,12 +5398,19 @@ async function startDaemon(options = {}) {
 }
 export {
   ANNOUNCE_REFRESH_MS,
+  APP_NAME,
+  APP_PROTOCOL,
+  BACKUP_AAD,
+  BACKUP_FILENAME,
+  BACKUP_FORMAT,
   BACKUP_PASSPHRASE_ENV,
   BILLING_URL_ENV,
   CARD_VERSION,
   CLOCK_SKEW_SECONDS,
   CONTACT_REFUSAL_TEXT,
   CardCache,
+  DASHBOARD_PORT_ENV,
+  DATA_DIR_NAME,
   DEFAULT_BILLING_URL,
   DEFAULT_TTL_HOURS,
   DEMO_FIXED_TAGS,
@@ -4763,22 +5421,33 @@ export {
   ENVELOPE_CLOCK_SKEW_SECONDS,
   ENVELOPE_TTL_SECONDS,
   ENVELOPE_VERSION,
+  IMPORT_TEMP_PREFIX,
   INBOX_ENVELOPE_TYPE,
   ISSUER_PUBKEYS_ENV,
   InterviewService,
+  KEYRING_LABEL,
+  KEYRING_SERVICE,
+  KEYS_BACKUP_AAD,
+  KEYS_BACKUP_FILENAME,
+  KEYS_BACKUP_FORMAT,
   KeystoreAuthError,
   KeystoreLockedError,
+  LAUNCHD_LABEL,
+  LAUNCHD_PLIST_NAME,
   LOGIN_TOKEN_ENV,
+  MASTER_KEY_AAD,
   MASTER_KEY_BYTES,
   MAX_CARD_BYTES,
   MIN_CARD_BYTES,
   NETWORK_PREFIX,
   NonceStore,
   PASSPHRASE_ENV,
+  PIPE_NAME,
   PORTFOLIO_LAYOUT,
   PREMIUM_SCORE_BONUS,
   PREMIUM_TIER,
   PREMIUM_VALIDITY_SECONDS,
+  PRE_IMPORT_BACKUP_PREFIX,
   PROJECT_BOOTSTRAP_NODES,
   PUBLIC_BOOTSTRAP_NODES,
   RpcClient,
@@ -4786,6 +5455,8 @@ export {
   RpcServer,
   SCHEMA_VERSION,
   SUBSCRIPTION_KEY_AAD,
+  SYSTEMD_CREDENTIAL_NAME,
+  SYSTEMD_UNIT_NAME,
   SearchFunnel,
   SkillDictionary,
   SubscriptionService,
@@ -4795,6 +5466,8 @@ export {
   TIER_TAG_LIMITS,
   TopicManager,
   VERSION,
+  WINDOWS_AUTOSTART_SCRIPT,
+  WINDOWS_TASK_NAME,
   acceptSharedDriveEncryptionKey,
   addBootstrapNode,
   assertCardSize,
@@ -4818,6 +5491,7 @@ export {
   credentialPayload,
   daemonPidPath,
   daemonSocketPath,
+  dashboardTokenPath,
   decodePortfolioFileContent,
   decryptPortfolioSnapshot,
   decryptString,
@@ -4843,8 +5517,6 @@ export {
   getInboxMessages,
   getMetaValue,
   guardContactDisclosure,
-  hermesDataDir,
-  hermesHome,
   identityFilePath,
   importBackup,
   isEncryptedString,
@@ -4854,6 +5526,7 @@ export {
   isSensitiveMetaKey,
   keysDir,
   keystorePath,
+  listActiveSearches,
   loadBootstrapNodes,
   loadOrCreateIdentity,
   loadOrCreatePortfolioEncryptionKey,
@@ -4862,6 +5535,7 @@ export {
   loginNode,
   loginWithBrowser,
   loginWithToken,
+  mcpP2pTalentDataDir,
   metaSecretAad,
   migrate,
   migrateSensitiveData,

@@ -1,5 +1,5 @@
 import { type PassphraseBox } from './keystore';
-declare const BACKUP_FORMAT = "hermes-p2p-talent-backup";
+import { BACKUP_FORMAT } from './identifiers';
 export interface BackupFile {
     format: typeof BACKUP_FORMAT;
     version: 1;
@@ -18,4 +18,3 @@ export declare function importBackup(home: string, inputPath: string, passphrase
     previousBackupPath: string | null;
     masterKeyVia: string | null;
 };
-export {};

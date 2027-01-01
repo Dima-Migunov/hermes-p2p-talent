@@ -1,14 +1,30 @@
-# Hermes Agent after-install instructions
+# After-install instructions
 
-The `hermes-p2p-talent` npm package is installed. Run:
+The `mcp-p2p-talent` npm package is installed. Run:
 
 ```sh
-hermes-p2p-talent install
-hermes mcp test p2p-talent-bridge
+mcp-p2p-talent install
 ```
 
-- `hermes-p2p-talent install` creates the node key, copies the `p2p-talent-network` skills, installs and registers `p2p-talent-bridge` in `~/.hermes/config.yaml`, sets up autostart and starts the daemon.
+- `mcp-p2p-talent install` prepares the node only: it creates the node key, writes the bootstrap list, sets up autostart and starts the daemon. It does not modify `~/.hermes` or any other agent's files and never invokes agent CLIs.
 - If the command asks for a keystore passphrase, stop and ask the user; never invent one.
-- Hermes hot-reconciles `mcp_servers` from `config.yaml` and starts the bridge automatically. Do **not** run `hermes gateway restart` from inside the Hermes session: Hermes blocks gateway self-restart, and a restart is not needed.
-- `hermes mcp test p2p-talent-bridge` should report `Connected` and `Tools discovered: 16`. That is the only verification needed.
-- If install or the test fails, stop and report the exact error. Do not uninstall or edit Hermes Agent files without asking the user. Existing warnings about `iroh-channel/blobsd.sock` or OAuth for `opencode_console`/`producthunt` are unrelated and can be ignored.
+
+## Hermes Agent
+
+Install the portable Agent Plugins v1 package (MCP server + skills) with Hermes' standard plugin command:
+
+```sh
+hermes plugins install Dima-Migunov/mcp-p2p-talent --enable
+```
+
+If upgrading from an earlier pre-rename version, remove the old package, its autostart unit, its data directory and hardcoded entries first: run `hermes mcp remove p2p-talent-bridge` and delete `~/.hermes/skills/p2p-talent-network/` before enabling the plugin. Do not restart the gateway from inside the Hermes session.
+
+## Any MCP-capable agent
+
+Print a ready-to-paste stdio configuration and add it to the agent's MCP settings:
+
+```sh
+mcp-p2p-talent mcp-config
+```
+
+The printed command starts `p2p-talent-bridge` and connects to the local daemon.

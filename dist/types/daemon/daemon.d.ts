@@ -19,6 +19,9 @@ export declare class Daemon {
     masterKey: Buffer;
     private rpc?;
     private started;
+    private dashboardToken?;
+    private dashboard?;
+    private dashboardUrl?;
     private cardsCache;
     private nonceStore?;
     private interviewService?;
@@ -51,6 +54,8 @@ export declare class Daemon {
     stop(): Promise<void>;
     nodeStatus(): NodeStatus;
     isPremium(): boolean;
+    private emitEvent;
+    private emitInboxStored;
     private loadTrustedIssuerPubkeys;
     private getStoredPremiumCredential;
     private registerHandlers;
@@ -70,10 +75,12 @@ export declare class Daemon {
     private handleInterviewSend;
     private handleInterviewPoll;
     private handleInterviewRecordConsent;
+    private handleInterviewListPending;
     private handleSearchStart;
     private activeSkills;
     private broadcastCardRequest;
     private handleSearchStatus;
+    private handleSearchList;
     private handleSearchStop;
     private handleSyncPortfolioDrive;
     private handlePublishCard;

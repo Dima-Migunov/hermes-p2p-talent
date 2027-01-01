@@ -32,12 +32,15 @@ export interface ReceivedInboxMessage {
     payload: InboxPayload;
     received_at: number;
 }
-/** Decrypts and stores a verified inbox envelope; returns null if it cannot be decrypted. */
-export declare function storeInboxEnvelope(envelope: Envelope, options: {
+export interface StoreInboxEnvelopeOptions {
     recipient: RecipientKeys;
     db: Db;
     nowMs?: number;
-}): ReceivedInboxMessage | null;
+    /** Called only when the envelope was stored as a new Inbox row (not a duplicate). */
+    onStored?: (message: ReceivedInboxMessage) => void;
+}
+/** Decrypts and stores a verified inbox envelope; returns null if it cannot be decrypted. */
+export declare function storeInboxEnvelope(envelope: Envelope, options: StoreInboxEnvelopeOptions): ReceivedInboxMessage | null;
 export interface ReceiveInboxOptions {
     recipient: RecipientKeys;
     db: Db;
@@ -45,6 +48,7 @@ export interface ReceiveInboxOptions {
     nowSeconds?: number;
     expectedFrom?: string;
     nowMs?: number;
+    onStored?: (message: ReceivedInboxMessage) => void;
 }
 export declare function receiveInboxEnvelope(raw: unknown, options: ReceiveInboxOptions): {
     accepted: boolean;

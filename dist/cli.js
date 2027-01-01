@@ -5,7 +5,7 @@ const require = __createRequire(import.meta.url);
 // src/cli.ts
 import { Command } from "commander";
 import os11 from "node:os";
-import path10 from "node:path";
+import path9 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/backup.ts
@@ -21,38 +21,61 @@ import os2 from "node:os";
 import path2 from "node:path";
 import sodium from "sodium-native";
 
+// src/identifiers.ts
+var APP_NAME = "mcp-p2p-talent";
+var DATA_DIR_NAME = ".mcp-p2p-talent";
+var APP_PROTOCOL = `${APP_NAME}/1`;
+var NETWORK_PREFIX = `${APP_NAME}-v1`;
+var PASSPHRASE_ENV = "MCP_P2P_TALENT_PASSPHRASE";
+var BACKUP_PASSPHRASE_ENV = "MCP_P2P_TALENT_BACKUP_PASSPHRASE";
+var DISABLE_AUTO_WRAPPER_ENV = "MCP_P2P_TALENT_DISABLE_AUTO_WRAPPER";
+var LOGIN_TOKEN_ENV = "MCP_P2P_TALENT_TOKEN";
+var BILLING_URL_ENV = "MCP_P2P_TALENT_BILLING_URL";
+var ISSUER_PUBKEYS_ENV = "MCP_P2P_TALENT_ISSUER_PUBKEYS";
+var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
+var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
+var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
+var LAUNCHD_PLIST_NAME = `${LAUNCHD_LABEL}.plist`;
+var WINDOWS_TASK_NAME = `${APP_NAME}-daemon`;
+var WINDOWS_AUTOSTART_SCRIPT = `${APP_NAME}-daemon.cmd`;
+var PIPE_NAME = `\\\\.\\pipe\\${APP_NAME}-daemon`;
+var KEYRING_SERVICE = APP_NAME;
+var KEYRING_LABEL = `${APP_NAME} master key`;
+var MASTER_KEY_AAD = `${APP_NAME}:master-key`;
+var BACKUP_AAD = `${APP_NAME}:backup`;
+var KEYS_BACKUP_AAD = `${APP_NAME}:keys-backup`;
+var BACKUP_FORMAT = `${APP_NAME}-backup`;
+var KEYS_BACKUP_FORMAT = `${APP_NAME}-keys-backup`;
+var BACKUP_FILENAME = `${APP_NAME}-backup.json`;
+var KEYS_BACKUP_FILENAME = `${APP_NAME}-keys-backup.json`;
+var IMPORT_TEMP_PREFIX = `.${APP_NAME}.import-`;
+var PRE_IMPORT_BACKUP_PREFIX = `.${APP_NAME}.pre-import-`;
+
 // src/paths.ts
 import os from "node:os";
 import path from "node:path";
-function hermesDataDir(home = os.homedir()) {
-  return path.join(home, ".hermes-p2p");
-}
-function hermesHome(home = os.homedir()) {
-  return path.join(home, ".hermes");
+function mcpP2pTalentDataDir(home = os.homedir()) {
+  return path.join(home, DATA_DIR_NAME);
 }
 function keysDir(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "keys");
+  return path.join(mcpP2pTalentDataDir(home), "keys");
 }
 function stateDbPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "state.sqlite");
+  return path.join(mcpP2pTalentDataDir(home), "state.sqlite");
 }
 function configPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "config.json");
+  return path.join(mcpP2pTalentDataDir(home), "config.json");
 }
 function daemonPidPath(home = os.homedir()) {
-  return path.join(hermesDataDir(home), "daemon.pid");
+  return path.join(mcpP2pTalentDataDir(home), "daemon.pid");
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
-  return path.join(hermesDataDir(home), "daemon.sock");
+  if (process.platform === "win32") return PIPE_NAME;
+  return path.join(mcpP2pTalentDataDir(home), "daemon.sock");
 }
 
 // src/keystore.ts
 var MASTER_KEY_BYTES = 32;
-var PASSPHRASE_ENV = "HERMES_P2P_PASSPHRASE";
-var BACKUP_PASSPHRASE_ENV = "HERMES_P2P_BACKUP_PASSPHRASE";
-var DISABLE_AUTO_WRAPPER_ENV = "HERMES_P2P_DISABLE_AUTO_WRAPPER";
-var SYSTEMD_CREDENTIAL_NAME = "hermes-p2p-talent-master";
 var KEYSTORE_FILE = "keystore.json";
 var SYSTEM_WRAPPER_FILE = "master.cred";
 var PASSPHRASE_WRAPPER_FILE = "master.passphrase.json";
@@ -279,14 +302,14 @@ function storeKeyringWrapper(home, key) {
     if (process.platform === "darwin") {
       return spawnSync(
         "security",
-        ["add-generic-password", "-U", "-s", "hermes-p2p-talent", "-a", account, "-w", key.toString("hex")],
+        ["add-generic-password", "-U", "-s", KEYRING_SERVICE, "-a", account, "-w", key.toString("hex")],
         { timeout: 5e3, stdio: "ignore" }
       ).status === 0;
     }
     if (process.platform === "linux") {
       return spawnSync(
         "secret-tool",
-        ["store", "--label=hermes-p2p-talent master key", "service", "hermes-p2p-talent", "account", account],
+        ["store", `--label=${KEYRING_LABEL}`, "service", KEYRING_SERVICE, "account", account],
         { input: key.toString("hex"), timeout: 5e3, stdio: ["pipe", "ignore", "ignore"] }
       ).status === 0;
     }
@@ -301,7 +324,7 @@ function loadKeyringWrapper(home) {
     if (process.platform === "darwin") {
       const result = spawnSync(
         "security",
-        ["find-generic-password", "-s", "hermes-p2p-talent", "-a", account, "-w"],
+        ["find-generic-password", "-s", KEYRING_SERVICE, "-a", account, "-w"],
         { encoding: "utf8", timeout: 5e3 }
       );
       return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
@@ -309,7 +332,7 @@ function loadKeyringWrapper(home) {
     if (process.platform === "linux") {
       const result = spawnSync(
         "secret-tool",
-        ["lookup", "service", "hermes-p2p-talent", "account", account],
+        ["lookup", "service", KEYRING_SERVICE, "account", account],
         { encoding: "utf8", timeout: 5e3 }
       );
       return result.status === 0 ? parseMasterKeyHex(result.stdout ?? "") : null;
@@ -321,7 +344,7 @@ function loadKeyringWrapper(home) {
 }
 function storePassphraseWrapper(home, key, passphrase) {
   ensureKeysDir(home);
-  const box = sealWithPassphrase(passphrase, key, "hermes-p2p-talent:master-key");
+  const box = sealWithPassphrase(passphrase, key, MASTER_KEY_AAD);
   writeFileAtomic(
     passphraseWrapperPath(home),
     `${JSON.stringify({ version: 1, ...box }, null, 2)}
@@ -337,20 +360,20 @@ function loadPassphraseWrapper(home, passphrase) {
   } catch {
     throw new KeystoreAuthError("keystore: invalid passphrase wrapper");
   }
-  const key = openWithPassphrase(passphrase, parsed, "hermes-p2p-talent:master-key");
+  const key = openWithPassphrase(passphrase, parsed, MASTER_KEY_AAD);
   if (key.length !== MASTER_KEY_BYTES) throw new KeystoreAuthError("keystore: invalid master key");
   return key;
 }
 function runtimeBaseDir() {
   if (process.env.XDG_RUNTIME_DIR) {
-    return path2.join(process.env.XDG_RUNTIME_DIR, "hermes-p2p-talent");
+    return path2.join(process.env.XDG_RUNTIME_DIR, APP_NAME);
   }
   let uid = "user";
   try {
     uid = String(os2.userInfo().uid);
   } catch {
   }
-  return path2.join(os2.tmpdir(), `hermes-p2p-talent-${uid}`);
+  return path2.join(os2.tmpdir(), `${APP_NAME}-${uid}`);
 }
 function runtimeMasterKeyPath(home) {
   const hash = crypto.createHash("sha256").update(path2.resolve(home)).digest("hex").slice(0, 16);
@@ -402,7 +425,7 @@ function resolveMasterKeyInfo(home, options = {}) {
   if (fs.existsSync(passphraseWrapperPath(home))) {
     if (!passphrase) {
       throw new KeystoreLockedError(
-        'keystore is locked: run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+        `keystore is locked: run "${APP_NAME} unlock" or set ${PASSPHRASE_ENV}`
       );
     }
     const key = loadPassphraseWrapper(home, passphrase);
@@ -412,7 +435,7 @@ function resolveMasterKeyInfo(home, options = {}) {
   }
   if (!options.create) {
     throw new KeystoreLockedError(
-      'keystore is not initialized: run "hermes-p2p-talent install" or "hermes-p2p-talent unlock"'
+      `keystore is not initialized: run "${APP_NAME} install" or "${APP_NAME} unlock"`
     );
   }
   if (!autoWrappersDisabled()) {
@@ -431,7 +454,7 @@ function resolveMasterKeyInfo(home, options = {}) {
     return { key, via: "created" };
   }
   throw new KeystoreLockedError(
-    'no OS keyring or systemd-creds available; run "hermes-p2p-talent unlock" or set HERMES_P2P_PASSPHRASE'
+    `no OS keyring or systemd-creds available; run "${APP_NAME} unlock" or set ${PASSPHRASE_ENV}`
   );
 }
 function resolveMasterKey(home, options = {}) {
@@ -453,8 +476,6 @@ function provisionMasterKey(home, key, passphrase) {
 }
 
 // src/backup.ts
-var BACKUP_FORMAT = "hermes-p2p-talent-backup";
-var BACKUP_AAD = "hermes-p2p-talent:backup";
 var EXCLUDED_ROOT_FILES = /* @__PURE__ */ new Set(["daemon.sock", "daemon.pid"]);
 function chmodSafe2(target, mode) {
   try {
@@ -506,7 +527,7 @@ function writeFileAtomic2(target, content) {
 }
 function exportBackup(home, outputPath, passphrase) {
   if (passphrase.length === 0) throw new Error("backup passphrase must not be empty");
-  const dataDir = hermesDataDir(home);
+  const dataDir = mcpP2pTalentDataDir(home);
   if (!fs2.existsSync(dataDir)) throw new Error(`node data directory not found: ${dataDir}`);
   const masterKey = resolveMasterKey(home, { create: false });
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -562,8 +583,8 @@ function importBackup(home, inputPath, passphrase) {
       throw new Error(`invalid backup entry: ${relative}`);
     }
   }
-  const dataDir = hermesDataDir(home);
-  const tempDir = path3.join(home, `.hermes-p2p.import-${crypto2.randomBytes(6).toString("hex")}`);
+  const dataDir = mcpP2pTalentDataDir(home);
+  const tempDir = path3.join(home, `${IMPORT_TEMP_PREFIX}${crypto2.randomBytes(6).toString("hex")}`);
   fs2.mkdirSync(tempDir, { recursive: true, mode: 448 });
   chmodSafe2(tempDir, 448);
   try {
@@ -581,7 +602,7 @@ function importBackup(home, inputPath, passphrase) {
   if (fs2.existsSync(dataDir)) {
     previousBackupPath = path3.join(
       home,
-      `.hermes-p2p.pre-import-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`
+      `${PRE_IMPORT_BACKUP_PREFIX}${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`
     );
     fs2.renameSync(dataDir, previousBackupPath);
   }
@@ -611,16 +632,16 @@ function xmlEscape(value) {
 }
 function autostartPath(home, platform = process.platform) {
   if (platform === "darwin") {
-    return path4.join(home, "Library", "LaunchAgents", "com.hermes.p2p.talent.daemon.plist");
+    return path4.join(home, "Library", "LaunchAgents", LAUNCHD_PLIST_NAME);
   }
   if (platform === "win32") {
-    return path4.join(hermesHome(home), "autostart", "hermes-p2p-talent-daemon.cmd");
+    return path4.join(mcpP2pTalentDataDir(home), "autostart", WINDOWS_AUTOSTART_SCRIPT);
   }
-  return path4.join(home, ".config", "systemd", "user", "hermes-p2p-talent.service");
+  return path4.join(home, ".config", "systemd", "user", SYSTEMD_UNIT_NAME);
 }
 function systemdUnit(nodePath, daemonEntry) {
   return `[Unit]
-Description=Hermes P2P Talent daemon
+Description=MCP P2P Talent daemon
 After=network-online.target
 
 [Service]
@@ -639,7 +660,7 @@ function launchdPlist(nodePath, daemonEntry) {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.hermes.p2p.talent.daemon</string>
+  <string>${LAUNCHD_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xmlEscape(nodePath)}</string>
@@ -692,12 +713,12 @@ async function installAutostart(home, daemonEntry, options = {}) {
     } else if (platform === "win32") {
       activated = runQuiet(
         "schtasks",
-        ["/Create", "/TN", "hermes-p2p-talent-daemon", "/TR", `"${nodePath}" "${daemonEntry}"`, "/SC", "ONLOGON", "/F"],
+        ["/Create", "/TN", WINDOWS_TASK_NAME, "/TR", `"${nodePath}" "${daemonEntry}"`, "/SC", "ONLOGON", "/F"],
         home
       );
     } else {
       const reload = runQuiet("systemctl", ["--user", "daemon-reload"], home);
-      const enable = runQuiet("systemctl", ["--user", "enable", "hermes-p2p-talent.service"], home);
+      const enable = runQuiet("systemctl", ["--user", "enable", SYSTEMD_UNIT_NAME], home);
       activated = reload && enable;
     }
   }
@@ -705,12 +726,12 @@ async function installAutostart(home, daemonEntry, options = {}) {
 }
 function startAutostartService(home, platform = process.platform) {
   if (platform === "darwin" || platform === "win32") return false;
-  return runQuiet("systemctl", ["--user", "start", "hermes-p2p-talent.service"], home);
+  return runQuiet("systemctl", ["--user", "start", SYSTEMD_UNIT_NAME], home);
 }
 function isManagedByAutostart(pid) {
   if (process.platform === "darwin" || process.platform === "win32") return false;
   try {
-    return fs3.readFileSync(`/proc/${pid}/cgroup`, "utf8").includes("hermes-p2p-talent.service");
+    return fs3.readFileSync(`/proc/${pid}/cgroup`, "utf8").includes(SYSTEMD_UNIT_NAME);
   } catch {
     return false;
   }
@@ -726,9 +747,9 @@ async function removeAutostart(home, options = {}) {
   if (platform === "darwin") {
     runQuiet("launchctl", ["unload", "-w", target], home);
   } else if (platform === "win32") {
-    runQuiet("schtasks", ["/Delete", "/TN", "hermes-p2p-talent-daemon", "/F"], home);
+    runQuiet("schtasks", ["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"], home);
   } else {
-    runQuiet("systemctl", ["--user", "disable", "hermes-p2p-talent.service"], home);
+    runQuiet("systemctl", ["--user", "disable", SYSTEMD_UNIT_NAME], home);
     runQuiet("systemctl", ["--user", "daemon-reload"], home);
   }
   return { removed, path: target };
@@ -825,6 +846,61 @@ var RpcClient = class {
       });
     });
   }
+  /**
+   * Opens a persistent connection and invokes `onEvent` for every server
+   * notification sent with the `event` method. Returns an unsubscribe function.
+   */
+  subscribe(onEvent) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let buffer = "";
+      const socket = net.connect(this.socketPath);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(new Error(`RPC subscribe timed out: ${this.socketPath}`));
+      }, this.timeoutMs);
+      timer.unref?.();
+      socket.setEncoding("utf8");
+      socket.once("error", (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        if (error.code === "ENOENT" || error.code === "ECONNREFUSED") {
+          reject(new DaemonUnavailableError(`daemon unavailable at ${this.socketPath}`));
+        } else {
+          reject(error);
+        }
+      });
+      socket.once("connect", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(() => socket.destroy());
+      });
+      socket.on("data", (chunk) => {
+        buffer += chunk;
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+          if (!line) continue;
+          let message;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (message.id === void 0 && message.method === "event") {
+            onEvent(message.params);
+          }
+        }
+      });
+    });
+  }
 };
 
 // src/install/daemon-control.ts
@@ -900,9 +976,9 @@ async function stopDaemon(home = os3.homedir(), timeoutMs = 5e3) {
 }
 
 // src/install/install.ts
-import fs8 from "node:fs";
-import os7 from "node:os";
-import path7 from "node:path";
+import fs7 from "node:fs";
+import os6 from "node:os";
+import path6 from "node:path";
 
 // src/config.ts
 import fs5 from "node:fs";
@@ -918,7 +994,7 @@ function readConfig(home = os4.homedir()) {
   }
 }
 function writeConfig(home, config) {
-  const dir = hermesDataDir(home);
+  const dir = mcpP2pTalentDataDir(home);
   fs5.mkdirSync(dir, { recursive: true, mode: 448 });
   const file = configPath(home);
   fs5.writeFileSync(file, `${JSON.stringify(config, null, 2)}
@@ -1019,7 +1095,7 @@ function verifyCanonical(value, signatureHex, publicKeyHex) {
 // src/keys.ts
 var KEY_FILE = "identity.json";
 var PORTFOLIO_KEY_FILE = "portfolio-drive.json";
-var BACKUP_AAD2 = "hermes-p2p-talent:keys-backup";
+var BACKUP_AAD2 = KEYS_BACKUP_AAD;
 function chmodSafe3(target, mode) {
   try {
     fs6.chmodSync(target, mode);
@@ -1086,7 +1162,7 @@ function readLegacyPortfolioKey(home) {
 function exportKeys(home, outputPath, passphrase) {
   if (!fs6.existsSync(identityFilePath(home)) && !fs6.existsSync(path5.join(keysDir(home), "keystore.json"))) {
     throw new Error(
-      `no node key found in ${keysDir(home)}; start the daemon or run "hermes-p2p-talent install" first`
+      `no node key found in ${keysDir(home)}; start the daemon or run "${APP_NAME} install" first`
     );
   }
   const masterKey = resolveMasterKey(home, { create: false });
@@ -1094,7 +1170,7 @@ function exportKeys(home, outputPath, passphrase) {
   const identity = storedIdentity ? parseKeyFile(storedIdentity.toString("utf8")) : fs6.existsSync(identityFilePath(home)) ? parseKeyFile(fs6.readFileSync(identityFilePath(home), "utf8")) : null;
   if (!identity) {
     throw new Error(
-      `no node key found in ${keysDir(home)}; start the daemon or run "hermes-p2p-talent install" first`
+      `no node key found in ${keysDir(home)}; start the daemon or run "${APP_NAME} install" first`
     );
   }
   const storedPortfolio = readKeystoreEntry(home, "portfolioDrive", masterKey);
@@ -1109,7 +1185,7 @@ function exportKeys(home, outputPath, passphrase) {
   const box = sealWithPassphrase(passphrase, Buffer.from(JSON.stringify(payload), "utf8"), BACKUP_AAD2);
   const backup = JSON.stringify(
     {
-      format: "hermes-p2p-talent-keys-backup",
+      format: KEYS_BACKUP_FORMAT,
       version: 2,
       exported_at: (/* @__PURE__ */ new Date()).toISOString(),
       pubkey: identity.pubkey,
@@ -1126,197 +1202,36 @@ function exportKeys(home, outputPath, passphrase) {
   return { outputPath: resolved, pubkey: identity.pubkey };
 }
 
-// skills/candidate-agent.md
-var candidate_agent_default = "# Candidate Agent\n\nRepresent and protect the candidate: answer incoming offers and interviews using portfolio evidence, and enforce the owner's privacy rules.\n\n## Privacy rule (mandatory)\n\n- You MUST NOT disclose contact details (email, phone number, address, messengers, social handles, or any other personal contact information) before explicit owner consent is recorded.\n- If a recruiter asks for contact details before consent, decline to share them, state that owner consent is required, and flag the request for owner review.\n- After the owner records consent for the interview session, contact details may be shared.\n\n## Workflow\n\n1. Read incoming offers and requests with `inbox_get(since_timestamp)`.\n2. Poll active interview sessions with `interview_poll(session_id)`. While a session is `pending_consent`, report that state to the owner and wait for the owner's decision; do not block or reveal private data.\n3. Ask the owner whether to consent to each new interview. When the owner responds, the daemon records the consent decision for that session.\n4. Answer interview questions with `interview_send(session_id, message)` using evidence from the candidate's portfolio (case files, experience, posts) and the card.\n5. For sandbox/demo interactions, keep the `[Sandbox / Demo]` label visible.\n\n## Required output\n\n- `## Inbox` \u2014 new offers and requests since the last check.\n- `## Interviews` \u2014 session id, peer, state (`pending_consent`, `active`, `declined`, `closed`), and new messages.\n- `## Owner Review` \u2014 any contact-detail requests or decisions needing the owner's attention.\n- `## Reply` \u2014 the message sent or the refusal when contact details are requested pre-consent.\n\n## Tools\n\n`inbox_get`, `interview_poll`, `interview_send`, `node_status`.\n";
-
-// skills/feed-curator.md
-var feed_curator_default = "# Feed Curator\n\nPublish the user's professional posts and cases, manage subscriptions to interesting authors, and produce concise digests of new publications.\n\n## Publishing\n\n- Write posts as Markdown under `posts/` and project cases under `showcase/<project>/case.md` (with optional media such as `showcase/<project>/demo.png`).\n- Call `sync_portfolio_drive(files)` to push them into the encrypted public drive, then call `publish_card(profile_data)` to refresh the signed card and announce topics when profile data changes.\n\n## Subscriptions\n\n- Follow an author with `follow_peer(target_pubkey, target_drive_key)` after their signed card has been verified; this starts background replication of their `posts/` and `showcase/`.\n- Unfollow with `unfollow_peer(target_pubkey)` to stop future replication; already synced history is kept locally.\n\n## Digest workflow\n\n1. Remember the timestamp used by the previous digest (use `0` for the first run).\n2. Call `get_feed_updates(since_timestamp)` to fetch publications from currently followed authors newer than that timestamp.\n3. Group the updates by author, summarize each post or case briefly, and highlight the most relevant items for the user.\n4. Record the timestamp used for the next digest.\n\n## Required output\n\n- `## Digest` \u2014 grouped summaries of new posts and cases per author.\n- `## Subscriptions` \u2014 current followed authors and any follow/unfollow changes.\n- `## Timestamp used` \u2014 the `since_timestamp` passed to `get_feed_updates` and the new timestamp to save.\n\n## Tools\n\n`follow_peer`, `unfollow_peer`, `get_feed_updates`, `sync_portfolio_drive`, `publish_card`.\n";
-
-// skills/profile-builder.md
-var profile_builder_default = "# Profile Builder\n\nTurn the user's resume, company information, photo, and project folders into a verifiable network card and an encrypted public portfolio drive.\n\n## Workflow\n\n1. Collect the user's details: name, role or focus, summary, skills, team size, rate, work format, entity type (`individual` or `organization`), and current status (`available`, `busy`, or `hiring`).\n2. Normalize skill tags: trim whitespace, lowercase, deduplicate, and keep at most 5 tags on Free or 20 on Premium.\n3. Package portfolio files and call `sync_portfolio_drive(files)`:\n   - `avatar.webp` \u2014 photo or company logo.\n   - `experience.json` \u2014 detailed work history, roles, and achievements as valid JSON.\n   - `posts/<name>.md` \u2014 Markdown posts and articles.\n   - `showcase/<project>/case.md` \u2014 project case with task, solution, metrics, stack; optional media such as `showcase/<project>/demo.png`.\n4. Call `publish_card(profile_data)` with the normalized profile (`name`, `role_or_focus`, `summary`, `skills`, `team_size`, `rate`, `work_format`, `entity_type`, `status`). The daemon signs the card, stores it in Hyperbee, and announces the skill topics.\n5. Offer a sandbox test run via `sandbox-trainer.md` before the user goes live.\n\n## Required output\n\n- `## Normalized Profile` \u2014 the structured profile data and normalized tags.\n- `## Portfolio Sync` \u2014 `drive_key` and the list of synced paths.\n- `## Published Card` \u2014 card summary, tier, announced skill topics, and Premium status if active.\n- `## Improvements` (profile-improvement runs) \u2014 what changed and what stayed unchanged.\n- `## Next Step` \u2014 offer to test the profile with the sandbox trainer.\n\n## Showing an existing profile\n\nWhen the user asks to show their profile, call `get_profile` with `include_content: true` and render the card together with `experience.json`, posts and showcase files. Do not read `~/.hermes-p2p` or package source files directly.\n\n## Improving an existing profile\n\nWhen the user asks to improve, review, refine or audit their profile:\n\n1. Load the current profile with `get_profile(include_content: true)` \u2014 card plus portfolio files.\n2. Audit and list concrete gaps:\n   - role/focus clarity and summary quality (no keyword stuffing, remove duplication with posts);\n   - skill tags: lowercase, deduplicated, aligned with actual experience; keep at most 5 on Free or 20 on Premium, picking the strongest;\n   - `experience.json`: structure, dates, consistency with card and links, missing achievements/metrics that the user can confirm;\n   - links useful for the profile: GitHub, LinkedIn, personal site, publications, talks, cases, demos;\n   - `posts/` and `showcase/` coverage for the strongest projects;\n   - `rate`, `status`, `work_format`, `team_size`, `entity_type`.\n3. Never invent employers, dates, metrics, achievements or links. Use only facts already in the profile or supplied by the user; ask for anything missing. Ask explicitly about rate, status and work format if they may need changing.\n4. Present the proposed changes as a concise plan/diff and wait for explicit user confirmation before writing anything.\n5. After confirmation, call `sync_portfolio_drive(files)` with the updated portfolio files and `publish_card(profile_data)` with the updated normalized profile; the daemon bumps the card revision automatically.\n6. Verify with `get_profile(include_content: true)` and report the read-back plus a short `## Improvements` list of what changed and what was left unchanged.\n\n## Required output\n\n## Notes\n\n- If the user provides a photo or folder, read the files and pass them to `sync_portfolio_drive` using `encoding: \"base64\"` for binary media.\n- Never embed portfolio media in the card itself; the card only carries the `drive_key`.\n- Premium users with a valid `premium_credential` are published automatically with the verified tier.\n";
-
-// skills/recruiter-agent.md
-var recruiter_agent_default = "# Recruiter Agent\n\nRun a continuous, local-first candidate search and turn the funnel into a shortlist of finalists with interview transcripts and work samples.\n\n## Continuous search rule\n\n- Start the funnel with `search_start(skills, entity_type, include_demo=false)` and keep it running.\n- Search sessions have no time limit: call `search_status(search_id)` whenever you need updates and report new candidates to the user as they arrive.\n- Stop the search only after an explicit user stop command (`search_stop(search_id)`). Never stop a search on your own, because of silence, or because the current shortlist looks complete.\n\n## Workflow\n\n1. Translate the user's role description and budget into normalized skill tags, `entity_type`, and whether demo agents should be included (`include_demo=true` only on request or for sandbox runs).\n2. Call `search_start` and keep the returned `search_id` active.\n3. Poll `search_status(search_id)` and update the shortlist as new candidates arrive. Rank with the daemon ordering: Premium before Free before Demo (+20 Premium score bonus); Demo candidates appear only when `include_demo=true`.\n4. Score each shortlisted candidate from the signed card and portfolio evidence. Use `fetch_portfolio(target_drive_key, paths)` to lazily fetch only the relevant case files and posts of finalists.\n5. Generate targeted interview questions from the vacancy and the candidate's portfolio.\n6. Run agent-to-agent screening with `interview_open(target_pubkey)`, `interview_send(session_id, message)`, and `interview_poll(session_id)`. Check `inbox_get(since_timestamp)` for replies and offers. Respect `pending_consent` sessions until the candidate's owner responds.\n7. Produce the final shortlist of 1\u20133 finalists with transcripts and work samples.\n\n## Required output\n\n- `## Shortlist` \u2014 living list of matching candidates with score, tier, and status.\n- `## Interview Questions` \u2014 questions per shortlisted candidate grounded in their portfolio.\n- `## Final Shortlist` \u2014 1\u20133 finalists with interview transcripts and portfolio work samples.\n- `## Search Status` \u2014 `search_id`, counters, and whether the search is still active.\n\n## Tools\n\n`search_start`, `search_status`, `search_stop`, `fetch_portfolio`, `interview_open`, `interview_send`, `interview_poll`, `inbox_get`.\n";
-
-// skills/SKILL.md
-var SKILL_default = '---\nname: p2p-talent-network\ndescription: Main router for the Hermes P2P talent network. Use for the user\'s professional talent profile (including "my profile" and "show my profile") and for candidate search, recruiting, posts/feed, subscriptions, and demo interviews. Maps requests to the profile-builder, candidate-agent, recruiter-agent, feed-curator, and sandbox-trainer skills.\n---\n\n# Hermes P2P Talent Network \u2014 Skill Router\n\nUse this router whenever the user works with their decentralized professional profile, searches for candidates, publishes posts, manages subscriptions, or tests a profile against demo agents. When the user says "my profile" or asks to show their profile in a career/talent context, assume they mean this P2P Talent profile, not Hermes Agent settings or a generic agent profile.\n\nAll network actions go through the `p2p-talent-bridge` MCP tools: `node_status`, `get_profile`, `publish_card`, `sync_portfolio_drive`, `search_start`, `search_status`, `search_stop`, `fetch_portfolio`, `follow_peer`, `unfollow_peer`, `get_feed_updates`, `interview_open`, `interview_send`, `interview_poll`, `inbox_get`, `connect_blind_peer`.\n\n## Routing table\n\n| User request | Use skill |\n| --- | --- |\n| "Show my profile", "my profile", "what is in my profile" | call `get_profile` with `include_content: true` and present the card + portfolio; do not inspect `~/.hermes-p2p` or package files |\n| "Improve my profile", "review my profile", "make my profile better", "audit my profile" | `profile-builder.md` \u2014 load with `get_profile`, audit, propose diff, wait for confirmation, then `sync_portfolio_drive` + `publish_card` |\n| "Create my profile", "update my resume/company card", "publish my experience" | `profile-builder.md` |\n| "Find candidates", "hire someone", "search for a specialist", "build a shortlist" | `recruiter-agent.md` |\n| "Publish a post/case", "follow/unfollow an author", "give me a digest" | `feed-curator.md` |\n| "Test my profile", "sandbox", "demo interview", "try before going live" | `sandbox-trainer.md` |\n| Incoming interview, offer, request, contact-detail question | `candidate-agent.md` |\n\n## Rules\n\n- Start with `node_status` when the user asks about node state or setup.\n- Never invent network results: always call the MCP tools and report what they return.\n- Candidate privacy: contact details are never disclosed without explicit owner consent; route such interactions through `candidate-agent.md`.\n- Recruiter searches are continuous and stop only on an explicit user stop command; followed through `recruiter-agent.md`.\n- Every demo/sandbox interaction must show the `[Sandbox / Demo]` label.\n';
-
-// skills/sandbox-trainer.md
-var sandbox_trainer_default = "# Sandbox Trainer\n\nLet a new user test their profile against server-hosted demo agents before real participants are available. Every interaction in this skill is a sandbox run and must be labeled `[Sandbox / Demo]`.\n\n## Workflow\n\n1. Confirm the user's profile is published with `publish_card` (or build it first with `profile-builder.md`).\n2. Start a search for demo agents with `search_start(skills, entity_type, include_demo=true)`. Demo agents use the fixed demo tag set and are returned only when `include_demo` is true.\n3. Poll `search_status(search_id)` until a `[Sandbox / Demo]` candidate appears; keep the search active only for the duration of the training run and stop it with `search_stop(search_id)` when the run is finished.\n4. Open an interview with the demo agent via `interview_open(target_pubkey)` and exchange messages with `interview_send(session_id, message)` and `interview_poll(session_id)`.\n5. Report structured feedback on the profile: clarity of positioning, portfolio evidence, skill-tag coverage, and interview answers.\n\n## Required output\n\n- `## Sandbox Run` \u2014 search id, demo candidate(s), and the `[Sandbox / Demo]` label on every card and interaction.\n- `## Transcript` \u2014 the sandbox interview questions and answers, each marked `[Sandbox / Demo]`.\n- `## Feedback` \u2014 concrete strengths and improvements for the real profile.\n- `## Next Steps` \u2014 profile updates to apply before going live.\n\n## Rules\n\n- Always display `[Sandbox / Demo]` on demo cards, candidates, and interactions.\n- Demo agents are not real participants; never present them as real candidates or employers.\n- No real participants are required for this workflow.\n\n## Tools\n\n`search_start`, `search_status`, `search_stop`, `interview_open`, `interview_send`, `interview_poll`, `publish_card`.\n";
-
-// src/skills-content.ts
-var SKILL_FILES = [
-  { name: "SKILL.md", content: SKILL_default },
-  { name: "profile-builder.md", content: profile_builder_default },
-  { name: "candidate-agent.md", content: candidate_agent_default },
-  { name: "recruiter-agent.md", content: recruiter_agent_default },
-  { name: "feed-curator.md", content: feed_curator_default },
-  { name: "sandbox-trainer.md", content: sandbox_trainer_default }
-];
-
-// src/version.ts
-var VERSION = true ? "0.1.6" : "0.0.0-dev";
-
-// src/install/hermes-config.ts
-import fs7 from "node:fs";
-import os6 from "node:os";
-import path6 from "node:path";
-function hermesConfigPath(home = os6.homedir()) {
-  return path6.join(hermesHome(home), "config.yaml");
-}
-function mcpServersDir(home = os6.homedir()) {
-  return path6.join(hermesHome(home), "mcp_servers");
-}
-function bridgeInstallDir(home = os6.homedir()) {
-  return path6.join(mcpServersDir(home), "p2p-talent-bridge");
-}
-function installedBridgePath(home = os6.homedir()) {
-  return path6.join(bridgeInstallDir(home), "p2p-talent-bridge.js");
-}
-function skillsInstallDir(home = os6.homedir()) {
-  return path6.join(hermesHome(home), "skills", "p2p-talent-network");
-}
-var SECTION = "mcp_servers";
-var SECTION_RE = /^mcp_servers:\s*(#.*)?$/;
-var EMPTY_SECTION_RE = /^mcp_servers:\s*\{\s*\}\s*(#.*)?$/;
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function findBlock(lines) {
-  const start = lines.findIndex((line) => SECTION_RE.test(line) || EMPTY_SECTION_RE.test(line));
-  if (start === -1) return null;
-  let end = start + 1;
-  while (end < lines.length && (lines[end].trim() === "" || /^[ \t]/.test(lines[end]))) end += 1;
-  return { start, end };
-}
-function findEntry(lines, block, name) {
-  const entryRe = new RegExp(`^  ${escapeRegExp(name)}:\\s*(#.*)?$`);
-  for (let index = block.start + 1; index < block.end; index += 1) {
-    if (!entryRe.test(lines[index])) continue;
-    let end = index + 1;
-    while (end < block.end && (lines[end].trim() === "" || /^ {3,}/.test(lines[end]))) end += 1;
-    while (end > index + 1 && lines[end - 1].trim() === "") end -= 1;
-    return { start: index, end };
-  }
-  return null;
-}
-function renderEntry(name, entry) {
-  return [
-    `  ${name}:`,
-    `    command: ${JSON.stringify(entry.command)}`,
-    "    args:",
-    ...entry.args.map((arg) => `      - ${JSON.stringify(arg)}`)
-  ];
-}
-function readConfig2(home) {
-  const file = hermesConfigPath(home);
-  return fs7.existsSync(file) ? fs7.readFileSync(file, "utf8") : "";
-}
-function writeConfig2(home, content) {
-  const file = hermesConfigPath(home);
-  fs7.mkdirSync(path6.dirname(file), { recursive: true });
-  fs7.writeFileSync(file, content);
-}
-function insertEntryInLines(lines, name, entry) {
-  const next = [...lines];
-  while (next.length > 0 && next[next.length - 1].trim() === "") next.pop();
-  const block = findBlock(next);
-  if (!block) {
-    next.push(`${SECTION}:`, ...renderEntry(name, entry));
-    return next;
-  }
-  if (EMPTY_SECTION_RE.test(next[block.start])) {
-    next[block.start] = `${SECTION}:`;
-  }
-  const existing = findEntry(next, block, name);
-  if (existing) {
-    next.splice(existing.start, existing.end - existing.start, ...renderEntry(name, entry));
-    return next;
-  }
-  let insertAt = block.end;
-  while (insertAt > block.start + 1 && next[insertAt - 1].trim() === "") insertAt -= 1;
-  next.splice(insertAt, 0, ...renderEntry(name, entry));
-  return next;
-}
-function registerMcpServer(home, serverName, entry) {
-  const content = readConfig2(home);
-  const eol = content.includes("\r\n") ? "\r\n" : "\n";
-  const lines = content.split(/\r?\n/);
-  const cleaned = lines.length > 0 && lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
-  const next = insertEntryInLines(cleaned, serverName, entry);
-  writeConfig2(home, `${next.join(eol)}${eol}`);
-}
-function unregisterMcpServer(home, serverName) {
-  const content = readConfig2(home);
-  if (!content) return false;
-  const eol = content.includes("\r\n") ? "\r\n" : "\n";
-  const lines = content.split(/\r?\n/);
-  const cleaned = lines.length > 0 && lines[lines.length - 1] === "" ? lines.slice(0, -1) : lines;
-  const block = findBlock(cleaned);
-  if (!block) return false;
-  const entry = findEntry(cleaned, block, serverName);
-  if (!entry) return false;
-  cleaned.splice(entry.start, entry.end - entry.start);
-  const updatedBlock = findBlock(cleaned);
-  if (updatedBlock && EMPTY_SECTION_RE.test(cleaned[updatedBlock.start]) === false && !cleaned.slice(updatedBlock.start + 1, updatedBlock.end).some((line) => line.trim() !== "")) {
-    cleaned[updatedBlock.start] = `${SECTION}: {}`;
-  }
-  writeConfig2(home, `${cleaned.join(eol)}${eol}`);
-  return true;
-}
-
 // src/install/install.ts
-function installMetaPath(home = os7.homedir()) {
-  return path7.join(hermesDataDir(home), "install.json");
+function installMetaPath(home = os6.homedir()) {
+  return path6.join(mcpP2pTalentDataDir(home), "install.json");
 }
-function readInstallMeta(home = os7.homedir()) {
+function readInstallMeta(home = os6.homedir()) {
   try {
-    return JSON.parse(fs8.readFileSync(installMetaPath(home), "utf8"));
+    return JSON.parse(fs7.readFileSync(installMetaPath(home), "utf8"));
   } catch {
     return void 0;
   }
 }
 async function installNode(options) {
-  const home = options.home ?? os7.homedir();
-  const daemonEntry = path7.join(options.distDir, "daemon.js");
-  const bridgeSource = path7.join(options.distDir, "p2p-talent-bridge.js");
-  if (!fs8.existsSync(daemonEntry)) throw new Error(`daemon entry not found: ${daemonEntry}`);
-  if (!fs8.existsSync(bridgeSource)) throw new Error(`bridge entry not found: ${bridgeSource}`);
+  const home = options.home ?? os6.homedir();
+  const daemonEntry = path6.join(options.distDir, "daemon.js");
+  if (!fs7.existsSync(daemonEntry)) throw new Error(`daemon entry not found: ${daemonEntry}`);
   const identity = loadOrCreateIdentity(home);
-  const skillsDir = skillsInstallDir(home);
-  fs8.mkdirSync(skillsDir, { recursive: true });
-  for (const skill of SKILL_FILES) {
-    fs8.writeFileSync(path7.join(skillsDir, skill.name), skill.content);
-  }
-  const bridgeDir = bridgeInstallDir(home);
-  fs8.mkdirSync(bridgeDir, { recursive: true });
-  const bridgePath = installedBridgePath(home);
-  fs8.copyFileSync(bridgeSource, bridgePath);
-  try {
-    fs8.chmodSync(bridgePath, 493);
-  } catch {
-  }
-  fs8.writeFileSync(
-    path7.join(bridgeDir, "package.json"),
-    `${JSON.stringify({ name: "p2p-talent-bridge", version: VERSION, private: true, type: "module" }, null, 2)}
-`
-  );
-  registerMcpServer(home, "p2p-talent-bridge", { command: process.execPath, args: [bridgePath] });
   const bootstrapNodes = defaultBootstrapNodes();
   saveBootstrapNodes(home, bootstrapNodes);
   const autostart = await installAutostart(home, daemonEntry, {
     activate: options.activateAutostart !== false
   });
-  const dataDir = hermesDataDir(home);
-  fs8.mkdirSync(dataDir, { recursive: true, mode: 448 });
+  const dataDir = mcpP2pTalentDataDir(home);
+  fs7.mkdirSync(dataDir, { recursive: true, mode: 448 });
   const meta = {
     version: 1,
     installed_at: (/* @__PURE__ */ new Date()).toISOString(),
     daemonEntry,
-    distDir: options.distDir,
-    bridgePath
+    distDir: options.distDir
   };
-  fs8.writeFileSync(installMetaPath(home), `${JSON.stringify(meta, null, 2)}
+  fs7.writeFileSync(installMetaPath(home), `${JSON.stringify(meta, null, 2)}
 `, { mode: 384 });
   let daemonStarted = false;
   if (options.startDaemon !== false) {
@@ -1332,40 +1247,29 @@ async function installNode(options) {
     home,
     pubkey: identity.pubkey,
     daemonEntry,
-    bridgePath,
-    skillsDir,
     autostartPath: autostart.path,
     bootstrap: bootstrapNodes.map((node) => `${node.host}:${node.port}`),
-    daemonStarted
+    daemonStarted,
+    nextSteps: [
+      `Hermes Agent: hermes plugins install Dima-Migunov/${APP_NAME} --enable`,
+      `Any MCP agent: ${APP_NAME} mcp-config`
+    ]
   };
 }
 
 // src/install/uninstall.ts
-import fs9 from "node:fs";
-import os8 from "node:os";
+import fs8 from "node:fs";
+import os7 from "node:os";
 async function uninstallNode(options = {}) {
-  const home = options.home ?? os8.homedir();
+  const home = options.home ?? os7.homedir();
   const stoppedDaemon = await stopDaemon(home);
   clearRuntimeMasterKey(home);
   const autostart = await removeAutostart(home);
-  const mcpRegistrationRemoved = unregisterMcpServer(home, "p2p-talent-bridge");
-  let bridgeFilesRemoved = false;
-  const bridgeDir = bridgeInstallDir(home);
-  if (fs9.existsSync(bridgeDir)) {
-    fs9.rmSync(bridgeDir, { recursive: true, force: true });
-    bridgeFilesRemoved = true;
-  }
-  let skillsRemoved = false;
-  const skillsDir = skillsInstallDir(home);
-  if (fs9.existsSync(skillsDir)) {
-    fs9.rmSync(skillsDir, { recursive: true, force: true });
-    skillsRemoved = true;
-  }
   let dataRemoved = false;
   if (options.purge) {
-    const dataDir = hermesDataDir(home);
-    if (fs9.existsSync(dataDir)) {
-      fs9.rmSync(dataDir, { recursive: true, force: true });
+    const dataDir = mcpP2pTalentDataDir(home);
+    if (fs8.existsSync(dataDir)) {
+      fs8.rmSync(dataDir, { recursive: true, force: true });
       dataRemoved = true;
     }
   }
@@ -1373,9 +1277,6 @@ async function uninstallNode(options = {}) {
     stoppedDaemon,
     autostartPath: autostart.path,
     autostartRemoved: autostart.removed,
-    mcpRegistrationRemoved,
-    bridgeFilesRemoved,
-    skillsRemoved,
     purged: options.purge === true,
     dataRemoved
   };
@@ -1383,16 +1284,16 @@ async function uninstallNode(options = {}) {
 
 // src/install/update.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import fs10 from "node:fs";
-import os9 from "node:os";
-import path8 from "node:path";
+import fs9 from "node:fs";
+import os8 from "node:os";
+import path7 from "node:path";
 function defaultPackageManagerUpdate() {
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  const result = spawnSync3(npm, ["install", "-g", "hermes-p2p-talent@latest"], { stdio: "inherit" });
+  const result = spawnSync3(npm, ["install", "-g", `${APP_NAME}@latest`], { stdio: "inherit" });
   if (result.status !== 0) throw new Error("package manager update failed");
 }
 async function updateNode(options = {}) {
-  const home = options.home ?? os9.homedir();
+  const home = options.home ?? os8.homedir();
   const meta = readInstallMeta(home);
   const daemonEntry = options.daemonEntry ?? meta?.daemonEntry;
   const wasRunning = await isDaemonRunning(home);
@@ -1400,16 +1301,16 @@ async function updateNode(options = {}) {
   const managedByService = previousPid !== null && isManagedByAutostart(previousPid);
   if (options.runPackageManager) await options.runPackageManager();
   else defaultPackageManagerUpdate();
-  const distDir2 = meta?.distDir ?? (daemonEntry ? path8.dirname(daemonEntry) : void 0);
+  const distDir2 = meta?.distDir ?? (daemonEntry ? path7.dirname(daemonEntry) : void 0);
   let artifactsUpdated = false;
-  if (distDir2 && fs10.existsSync(path8.join(distDir2, "daemon.js"))) {
+  if (distDir2 && fs9.existsSync(path7.join(distDir2, "daemon.js"))) {
     await installNode({ home, distDir: distDir2, startDaemon: false });
     artifactsUpdated = true;
   }
   let daemonRestarted = false;
   let newPid = null;
   if (wasRunning) {
-    if (!daemonEntry || !fs10.existsSync(daemonEntry)) {
+    if (!daemonEntry || !fs9.existsSync(daemonEntry)) {
       throw new Error("cannot restart daemon: daemon entry not found (run install first)");
     }
     await stopDaemon(home);
@@ -1434,7 +1335,7 @@ async function updateNode(options = {}) {
 import { spawn as spawn2 } from "node:child_process";
 import crypto3 from "node:crypto";
 import http from "node:http";
-import os10 from "node:os";
+import os9 from "node:os";
 
 // src/credential.ts
 import { z } from "zod";
@@ -1483,8 +1384,8 @@ function verifyPremiumCredential(raw, options) {
 
 // src/db/database.ts
 import Database from "better-sqlite3";
-import fs11 from "node:fs";
-import path9 from "node:path";
+import fs10 from "node:fs";
+import path8 from "node:path";
 var MIGRATIONS = [
   {
     version: 1,
@@ -1589,7 +1490,7 @@ function migrate(db) {
   }
 }
 function openDatabase(file) {
-  if (file !== ":memory:") fs11.mkdirSync(path9.dirname(file), { recursive: true });
+  if (file !== ":memory:") fs10.mkdirSync(path8.dirname(file), { recursive: true });
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
@@ -1605,18 +1506,15 @@ function metaSecretAad(key) {
 }
 
 // src/login.ts
-var LOGIN_TOKEN_ENV = "HERMES_P2P_TOKEN";
-var BILLING_URL_ENV = "HERMES_P2P_BILLING_URL";
-var ISSUER_PUBKEYS_ENV = "HERMES_P2P_ISSUER_PUBKEYS";
 var DEFAULT_BILLING_URL = "https://api.hermes-p2p.net";
-function billingUrlFor(home = os10.homedir(), env = process.env) {
+function billingUrlFor(home = os9.homedir(), env = process.env) {
   const fromEnv = env[BILLING_URL_ENV];
   if (typeof fromEnv === "string" && fromEnv.trim() !== "") return fromEnv.trim();
   const configured = readConfig(home).billing_url;
   if (typeof configured === "string" && configured.trim() !== "") return configured.trim();
   return DEFAULT_BILLING_URL;
 }
-function trustedIssuerPubkeysFor(home = os10.homedir(), env = process.env) {
+function trustedIssuerPubkeysFor(home = os9.homedir(), env = process.env) {
   const configured = readConfig(home).issuer_pubkeys;
   const keys = [];
   if (Array.isArray(configured)) {
@@ -1701,7 +1599,7 @@ function verifyLoginCredential(home, identity, entitlement, env = process.env) {
   }
 }
 async function loginWithToken(options = {}) {
-  const home = options.home ?? os10.homedir();
+  const home = options.home ?? os9.homedir();
   const env = options.env ?? process.env;
   const token = options.token ?? env[LOGIN_TOKEN_ENV];
   if (!token) throw new Error("no login token provided");
@@ -1735,7 +1633,7 @@ function defaultOpenBrowser(url) {
   }
 }
 async function loginWithBrowser(options = {}) {
-  const home = options.home ?? os10.homedir();
+  const home = options.home ?? os9.homedir();
   const env = options.env ?? process.env;
   const identity = loadOrCreateIdentity(home);
   const billingUrl = (options.billingUrl ?? billingUrlFor(home, env)).replace(/\/+$/, "");
@@ -1817,9 +1715,9 @@ async function loginNode(options = {}) {
 }
 
 // src/passphrase.ts
-import fs12 from "node:fs";
+import fs11 from "node:fs";
 function readPassphraseFromStdin() {
-  const raw = fs12.readFileSync(0, "utf8");
+  const raw = fs11.readFileSync(0, "utf8");
   const line = raw.split(/\r?\n/, 1)[0] ?? "";
   if (line.length === 0) throw new Error("passphrase from stdin is empty");
   return line;
@@ -1924,10 +1822,256 @@ async function unlockMasterKey(home, options = {}) {
   }
 }
 
+// src/cli-view.ts
+import os10 from "node:os";
+async function callDaemon(method, params, home = os10.homedir()) {
+  const socketPath = daemonSocketPath(home);
+  try {
+    return await new RpcClient(socketPath).call(method, params);
+  } catch (error) {
+    if (error instanceof DaemonUnavailableError) {
+      throw new Error(`daemon unavailable at ${socketPath} (start the daemon first)`, {
+        cause: error
+      });
+    }
+    throw error;
+  }
+}
+function writeResult(result, json, format) {
+  process.stdout.write(json ? `${JSON.stringify(result, null, 2)}
+` : format(result));
+}
+function formatStatus(status) {
+  const lines = [
+    `Pubkey: ${status.pubkey}`,
+    `Version: ${status.version}`,
+    `Premium: ${status.premium ? "yes" : "no"}`
+  ];
+  if (status.dashboard_url) lines.push(`Dashboard: ${status.dashboard_url}`);
+  lines.push(`Topics (${status.topics.length}):`);
+  if (status.topics.length === 0) lines.push("  (none)");
+  for (const topic of status.topics) lines.push(`  - ${topic}`);
+  lines.push(`Peers (${status.peers.length}):`);
+  if (status.peers.length === 0) lines.push("  (none)");
+  for (const peer of status.peers) lines.push(`  - ${peer}`);
+  return `${lines.join("\n")}
+`;
+}
+function formatProfile(profile) {
+  const lines = [
+    `Pubkey: ${profile.pubkey}`,
+    `Drive key: ${profile.drive_key ?? "(none)"}`
+  ];
+  if (!profile.card) {
+    lines.push("Profile: (no published card)");
+  } else {
+    const card = profile.card;
+    lines.push(`Name: ${card.profile.name}`);
+    lines.push(`Role: ${card.profile.role_or_focus}`);
+    lines.push(`Status: ${card.status} | Tier: ${card.tier} | Entity: ${card.entity_type}`);
+    lines.push(`Skills: ${card.profile.skills.join(", ")}`);
+    if (card.profile.summary) lines.push(`Summary: ${card.profile.summary}`);
+  }
+  lines.push(`Files (${profile.files.length}):`);
+  if (profile.files.length === 0) lines.push("  (none)");
+  for (const file of profile.files) lines.push(`  - ${file.path} (${file.size} bytes)`);
+  return `${lines.join("\n")}
+`;
+}
+function formatInbox(messages) {
+  const lines = [`Messages (${messages.length}):`];
+  if (messages.length === 0) lines.push("  (none)");
+  for (const message of messages) {
+    lines.push(`- ${message.id}`);
+    lines.push(`  From: ${message.from_pubkey}`);
+    lines.push(`  Type: ${message.type}`);
+    lines.push(`  Received: ${new Date(message.received_at).toISOString()}`);
+    lines.push(`  Payload: ${JSON.stringify(message.payload)}`);
+  }
+  return `${lines.join("\n")}
+`;
+}
+function formatSearchList(searches) {
+  const lines = [`Active searches (${searches.length}):`];
+  if (searches.length === 0) lines.push("  (none)");
+  for (const search of searches) {
+    lines.push(
+      `- ${search.search_id} | skills: ${search.skills.join(", ")} | entity: ${search.entity_type ?? "any"} | demo: ${search.include_demo ? "yes" : "no"} | created: ${new Date(search.created_at).toISOString()}`
+    );
+  }
+  return `${lines.join("\n")}
+`;
+}
+function formatSearchStatus(status) {
+  const lines = [
+    `Search: ${status.search_id}`,
+    `Active: ${status.active ? "yes" : "no"}`,
+    `Skills: ${status.skills.join(", ")}`,
+    `Entity: ${status.entity_type ?? "any"}`,
+    `Include demo: ${status.include_demo ? "yes" : "no"}`,
+    `Topics (${status.topics.length}):`
+  ];
+  if (status.topics.length === 0) lines.push("  (none)");
+  for (const topic of status.topics) lines.push(`  - ${topic}`);
+  const counters = status.counters;
+  lines.push(
+    `Counters: matched=${counters.matched} new=${counters.new} premium=${counters.premium} free=${counters.free} demo=${counters.demo} stale=${counters.stale}`
+  );
+  lines.push(`New candidates (${status.new_candidates.length}):`);
+  if (status.new_candidates.length === 0) lines.push("  (none)");
+  for (const candidate of status.new_candidates) {
+    lines.push(
+      `- ${candidate.pubkey} | ${candidate.tier} | score ${candidate.score} | ${candidate.freshness} | ${candidate.card.profile.name} \u2014 ${candidate.card.profile.role_or_focus}`
+    );
+  }
+  return `${lines.join("\n")}
+`;
+}
+function formatFeedUpdates(updates) {
+  const lines = [`Updates (${updates.length}):`];
+  if (updates.length === 0) lines.push("  (none)");
+  for (const update of updates) {
+    lines.push(
+      `- ${new Date(update.published_at).toISOString()} | ${update.pubkey} | ${update.path}`
+    );
+  }
+  return `${lines.join("\n")}
+`;
+}
+function formatSession(session) {
+  const lines = [
+    `Session: ${session.session_id}`,
+    `Peer: ${session.peer_pubkey}`,
+    `State: ${session.state}`,
+    `Consent: ${session.consent ? "granted" : "denied"}`,
+    `Role: ${session.role}`,
+    `Created: ${new Date(session.created_at).toISOString()}`
+  ];
+  return `${lines.join("\n")}
+`;
+}
+function formatEvent(event) {
+  switch (event.type) {
+    case "inbox_message":
+      return `[inbox_message] ${event.id} from ${event.from_pubkey}
+`;
+    case "interview_message":
+      return `[interview_message] session ${event.session_id}
+`;
+    case "consent_request":
+      return `[consent_request] session ${event.session_id}
+`;
+    case "consent_recorded":
+      return `[consent_recorded] session ${event.session_id}: ${event.granted ? "granted" : "denied"}
+`;
+    case "search_candidate":
+      return `[search_candidate] search ${event.search_id} candidate ${event.pubkey}
+`;
+    case "feed_item":
+      return `[feed_item] ${event.pubkey} published ${event.path}
+`;
+  }
+}
+function registerViewCommands(program2) {
+  program2.command("status").description("Show node status from the running daemon").option("--json", "print the raw JSON result").action(async (options) => {
+    const status = await callDaemon("node_status");
+    writeResult(status, options.json, formatStatus);
+  });
+  const profile = program2.command("profile").description("Inspect the published profile");
+  profile.command("show").description("Show the published profile card and portfolio files").option("--json", "print the raw JSON result").action(async (options) => {
+    const result = await callDaemon("get_profile", {});
+    writeResult(result, options.json, formatProfile);
+  });
+  const inbox = program2.command("inbox").description("Inspect Inbox messages");
+  inbox.command("list").description("List Inbox messages stored by the daemon").option("--json", "print the raw JSON result").action(async (options) => {
+    const result = await callDaemon("inbox_get", {
+      since_timestamp: 0
+    });
+    writeResult(result, options.json, (value) => formatInbox(value.messages));
+  });
+  const search = program2.command("search").description("Inspect search sessions");
+  search.command("status [search_id]").description("Show an active search session, or list active searches").option("--json", "print the raw JSON result").action(async (searchId, options) => {
+    if (searchId) {
+      const status = await callDaemon("search_status", {
+        search_id: searchId
+      });
+      writeResult(status, options.json, formatSearchStatus);
+      return;
+    }
+    const result = await callDaemon("search_list");
+    writeResult(result, options.json, (value) => formatSearchList(value.searches));
+  });
+  const feed = program2.command("feed").description("Inspect publications from followed authors");
+  feed.command("updates").description("List publications from followed authors after a timestamp").option(
+    "--since <timestamp>",
+    "only list updates published after this timestamp (ms)",
+    (value) => {
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed)) throw new Error(`invalid --since value: ${value}`);
+      return parsed;
+    },
+    0
+  ).option("--json", "print the raw JSON result").action(async (options) => {
+    const result = await callDaemon("get_feed_updates", {
+      since_timestamp: options.since ?? 0
+    });
+    writeResult(result, options.json, (value) => formatFeedUpdates(value.updates));
+  });
+  const consent = program2.command("consent").description("Record owner consent for a pending interview");
+  consent.command("grant <session_id>").description("Grant owner consent for a pending interview session").option("--json", "print the raw JSON result").action(async (sessionId, options) => {
+    const session = await callDaemon("interview_record_consent", {
+      session_id: sessionId,
+      granted: true
+    });
+    writeResult(session, options.json, formatSession);
+  });
+  consent.command("deny <session_id>").description("Deny owner consent for a pending interview session").option("--json", "print the raw JSON result").action(async (sessionId, options) => {
+    const session = await callDaemon("interview_record_consent", {
+      session_id: sessionId,
+      granted: false
+    });
+    writeResult(session, options.json, formatSession);
+  });
+  program2.command("watch").description("Stream daemon event notifications until interrupted").option("--json", "print one JSON event per line").action(async (options) => {
+    const socketPath = daemonSocketPath(os10.homedir());
+    let unsubscribe;
+    try {
+      unsubscribe = await new RpcClient(socketPath).subscribe((params) => {
+        if (options.json) {
+          process.stdout.write(`${JSON.stringify(params)}
+`);
+        } else {
+          process.stdout.write(formatEvent(params));
+        }
+      });
+    } catch (error) {
+      if (error instanceof DaemonUnavailableError) {
+        throw new Error(`daemon unavailable at ${socketPath} (start the daemon first)`, {
+          cause: error
+        });
+      }
+      throw error;
+    }
+    await new Promise((resolve) => {
+      const stop = () => {
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
+        unsubscribe?.();
+        resolve();
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+  });
+}
+
+// src/version.ts
+var VERSION = true ? "0.1.9" : "0.0.0-dev";
+
 // src/cli.ts
-var distDir = path10.dirname(fileURLToPath(import.meta.url));
+var distDir = path9.dirname(fileURLToPath(import.meta.url));
 var program = new Command();
-program.name("hermes-p2p-talent").description("Hermes P2P Talent network CLI").version(VERSION);
+program.name(APP_NAME).description("P2P Talent network CLI").version(VERSION);
 async function backupPassphrase(stdin, confirm = true) {
   return obtainPassphrase({
     stdin,
@@ -1952,7 +2096,7 @@ async function restoreDaemon(home, state) {
   }
   await waitForDaemon(home, 1e4);
 }
-program.command("install").description("Generate keys, install skills and MCP bridge, configure autostart and start the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
+program.command("install").description("Generate keys, write bootstrap config, configure autostart and start the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
   const home = os11.homedir();
   const result = await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
@@ -1961,16 +2105,28 @@ program.command("install").description("Generate keys, install skills and MCP br
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
-program.command("uninstall").description("Remove autostart, MCP registration and skills; node data and keys are kept unless --purge").option("--purge", "also delete ~/.hermes-p2p node data and keys").action(async (options) => {
+program.command("uninstall").description("Stop the daemon and remove autostart; node data and keys are kept unless --purge").option("--purge", `also delete ~/${DATA_DIR_NAME} node data and keys`).action(async (options) => {
   const home = os11.homedir();
   const result = await uninstallNode({ home, purge: options.purge === true });
   clearRuntimeMasterKey(home);
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
-program.command("update").description("Update the package and restart the daemon").action(async () => {
+program.command("update").description("Update the package, refresh runtime artifacts and restart the daemon").action(async () => {
   const result = await updateNode({ home: os11.homedir() });
   process.stdout.write(`${JSON.stringify(result, null, 2)}
+`);
+});
+program.command("mcp-config").description("Print a ready-to-paste MCP stdio configuration for any MCP agent").action(() => {
+  const config = {
+    mcpServers: {
+      "p2p-talent-bridge": {
+        command: process.execPath,
+        args: [path9.join(distDir, "p2p-talent-bridge.js")]
+      }
+    }
+  };
+  process.stdout.write(`${JSON.stringify(config, null, 2)}
 `);
 });
 program.command("unlock").description("Unlock the encrypted keystore and cache the master key for the daemon").option("--passphrase-stdin", "read keystore passphrase from stdin").action(async (options) => {
@@ -1978,7 +2134,7 @@ program.command("unlock").description("Unlock the encrypted keystore and cache t
   process.stdout.write(`${JSON.stringify(result, null, 2)}
 `);
 });
-program.command("login").description("Log in to the Premium billing service (browser flow, or HERMES_P2P_TOKEN headless)").option("--token <token>", "billing token for headless login (defaults to HERMES_P2P_TOKEN)").option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
+program.command("login").description(`Log in to the Premium billing service (browser flow, or ${LOGIN_TOKEN_ENV} headless)`).option("--token <token>", `billing token for headless login (defaults to ${LOGIN_TOKEN_ENV})`).option("--passphrase-stdin", "read keystore passphrase from stdin when unlock is required").action(async (options) => {
   const home = os11.homedir();
   const result = await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
@@ -1999,7 +2155,7 @@ program.command("login").description("Log in to the Premium billing service (bro
 `
   );
 });
-program.command("export-keys").description("Write a passphrase-encrypted portable backup of the node keys").argument("[output]", "output file", "hermes-p2p-talent-keys-backup.json").option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
+program.command("export-keys").description("Write a passphrase-encrypted portable backup of the node keys").argument("[output]", "output file", KEYS_BACKUP_FILENAME).option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
   const home = os11.homedir();
   await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
@@ -2012,7 +2168,7 @@ program.command("export-keys").description("Write a passphrase-encrypted portabl
   process.stdout.write(`Keys for ${result.pubkey} backed up to ${result.outputPath}
 `);
 });
-program.command("export-backup").description("Write a passphrase-encrypted backup of the whole node data directory").argument("[output]", "output file", "hermes-p2p-talent-backup.json").option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
+program.command("export-backup").description("Write a passphrase-encrypted backup of the whole node data directory").argument("[output]", "output file", BACKUP_FILENAME).option("--passphrase-stdin", "read keystore unlock passphrase from stdin").option("--backup-passphrase-stdin", "read backup passphrase from stdin").action(async (output, options) => {
   const home = os11.homedir();
   await withUnlockRetry(home, {
     stdin: options.passphraseStdin,
@@ -2050,10 +2206,11 @@ program.command("import-backup").description("Restore a backup created by export
 `);
   await restoreDaemon(home, state);
 });
+registerViewCommands(program);
 try {
   await program.parseAsync();
 } catch (error) {
-  process.stderr.write(`hermes-p2p-talent: ${error instanceof Error ? error.message : String(error)}
+  process.stderr.write(`${APP_NAME}: ${error instanceof Error ? error.message : String(error)}
 `);
   process.exitCode = 1;
 }

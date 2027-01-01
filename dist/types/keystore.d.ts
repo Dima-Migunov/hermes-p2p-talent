@@ -1,7 +1,6 @@
+import { BACKUP_PASSPHRASE_ENV, DISABLE_AUTO_WRAPPER_ENV, PASSPHRASE_ENV } from './identifiers';
+export { BACKUP_PASSPHRASE_ENV, DISABLE_AUTO_WRAPPER_ENV, PASSPHRASE_ENV };
 export declare const MASTER_KEY_BYTES = 32;
-export declare const PASSPHRASE_ENV = "HERMES_P2P_PASSPHRASE";
-export declare const BACKUP_PASSPHRASE_ENV = "HERMES_P2P_BACKUP_PASSPHRASE";
-export declare const DISABLE_AUTO_WRAPPER_ENV = "HERMES_P2P_DISABLE_AUTO_WRAPPER";
 export declare class KeystoreLockedError extends Error {
     readonly code = "KEYSTORE_LOCKED";
 }

@@ -4,6 +4,7 @@ export interface NodeStatus {
     peers: string[];
     version: string;
     premium: boolean;
+    dashboard_url?: string;
 }
 export interface NodeStatusInput {
     pubkey: string;
@@ -11,5 +12,6 @@ export interface NodeStatusInput {
     peers: readonly string[];
     premium: boolean;
     version?: string;
+    dashboardUrl?: string;
 }
 export declare function buildNodeStatus(input: NodeStatusInput): NodeStatus;

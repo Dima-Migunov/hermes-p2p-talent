@@ -1,6 +1,7 @@
 import { type CardTier, type EntityType, type ProfileCard } from './card';
 import { type CardCache, type CardFetcher } from './card-cache';
 import type { Db } from './db/database';
+import type { DaemonEventSink } from './events';
 import { type TopicManager } from './topic-manager';
 export declare const TIER_RANK: Record<CardTier, number>;
 export declare const PREMIUM_SCORE_BONUS = 20;
@@ -52,8 +53,11 @@ export interface SearchFunnelOptions {
     now?: () => number;
     /** Re-validates an expired card with its author; null means author unreachable. */
     revalidateCard?: CardFetcher;
+    onEvent?: DaemonEventSink;
 }
 export declare function scoreCard(card: Pick<ProfileCard, 'tier'>): number;
+/** Lists all search sessions that are still active (not stopped). */
+export declare function listActiveSearches(db: Db): SearchSessionView[];
 export interface IngestResult {
     accepted: boolean;
     reason?: string;
@@ -74,6 +78,8 @@ export declare class SearchFunnel {
     resumeActive(): number;
     /** Union of skill tags across all active (not stopped) searches. */
     activeSkills(): string[];
+    /** Lists active (not stopped) search sessions in creation order. */
+    listActive(): SearchSessionView[];
     /** Releases topic leases on daemon shutdown without ending active search sessions. */
     shutdown(): void;
     stop(searchId: string): {

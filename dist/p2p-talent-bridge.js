@@ -7312,6 +7312,29 @@ var require_dist = __commonJS({
   }
 });
 
+// src/identifiers.ts
+var APP_NAME = "mcp-p2p-talent";
+var DATA_DIR_NAME = ".mcp-p2p-talent";
+var APP_PROTOCOL = `${APP_NAME}/1`;
+var NETWORK_PREFIX = `${APP_NAME}-v1`;
+var SYSTEMD_UNIT_NAME = `${APP_NAME}.service`;
+var SYSTEMD_CREDENTIAL_NAME = `${APP_NAME}-master`;
+var LAUNCHD_LABEL = "com.mcp.p2p.talent.daemon";
+var LAUNCHD_PLIST_NAME = `${LAUNCHD_LABEL}.plist`;
+var WINDOWS_TASK_NAME = `${APP_NAME}-daemon`;
+var WINDOWS_AUTOSTART_SCRIPT = `${APP_NAME}-daemon.cmd`;
+var PIPE_NAME = `\\\\.\\pipe\\${APP_NAME}-daemon`;
+var KEYRING_LABEL = `${APP_NAME} master key`;
+var MASTER_KEY_AAD = `${APP_NAME}:master-key`;
+var BACKUP_AAD = `${APP_NAME}:backup`;
+var KEYS_BACKUP_AAD = `${APP_NAME}:keys-backup`;
+var BACKUP_FORMAT = `${APP_NAME}-backup`;
+var KEYS_BACKUP_FORMAT = `${APP_NAME}-keys-backup`;
+var BACKUP_FILENAME = `${APP_NAME}-backup.json`;
+var KEYS_BACKUP_FILENAME = `${APP_NAME}-keys-backup.json`;
+var IMPORT_TEMP_PREFIX = `.${APP_NAME}.import-`;
+var PRE_IMPORT_BACKUP_PREFIX = `.${APP_NAME}.pre-import-`;
+
 // node_modules/zod/v3/helpers/util.js
 var util;
 (function(util2) {
@@ -36762,12 +36785,12 @@ import net from "node:net";
 // src/paths.ts
 import os from "node:os";
 import path from "node:path";
-function hermesDataDir(home = os.homedir()) {
-  return path.join(home, ".hermes-p2p");
+function mcpP2pTalentDataDir(home = os.homedir()) {
+  return path.join(home, DATA_DIR_NAME);
 }
 function daemonSocketPath(home = os.homedir()) {
-  if (process.platform === "win32") return "\\\\.\\pipe\\hermes-p2p-talent-daemon";
-  return path.join(hermesDataDir(home), "daemon.sock");
+  if (process.platform === "win32") return PIPE_NAME;
+  return path.join(mcpP2pTalentDataDir(home), "daemon.sock");
 }
 
 // src/ipc/rpc.ts
@@ -36852,6 +36875,61 @@ var RpcClient = class {
       });
       socket.once("close", () => {
         if (!settled) finish(new DaemonUnavailableError("connection closed before RPC response"));
+      });
+    });
+  }
+  /**
+   * Opens a persistent connection and invokes `onEvent` for every server
+   * notification sent with the `event` method. Returns an unsubscribe function.
+   */
+  subscribe(onEvent) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let buffer = "";
+      const socket = net.connect(this.socketPath);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(new Error(`RPC subscribe timed out: ${this.socketPath}`));
+      }, this.timeoutMs);
+      timer.unref?.();
+      socket.setEncoding("utf8");
+      socket.once("error", (error62) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        if (error62.code === "ENOENT" || error62.code === "ECONNREFUSED") {
+          reject(new DaemonUnavailableError(`daemon unavailable at ${this.socketPath}`));
+        } else {
+          reject(error62);
+        }
+      });
+      socket.once("connect", () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(() => socket.destroy());
+      });
+      socket.on("data", (chunk) => {
+        buffer += chunk;
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf("\n");
+          if (!line) continue;
+          let message;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (message.id === void 0 && message.method === "event") {
+            onEvent(message.params);
+          }
+        }
       });
     });
   }
@@ -36961,6 +37039,11 @@ var TOOL_DEFINITIONS = [
     shape: { session_id: external_exports.string().min(1) }
   },
   {
+    name: "interview_record_consent",
+    description: "Record the candidate owner consent decision (granted true or false) for a pending interview session owned by this node.",
+    shape: { session_id: external_exports.string().min(1), granted: external_exports.boolean() }
+  },
+  {
     name: "inbox_get",
     description: "Read local Inbox messages received after since_timestamp (ms).",
     shape: { since_timestamp: external_exports.number() }
@@ -36974,12 +37057,40 @@ var TOOL_DEFINITIONS = [
 var TOOL_NAMES = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 // src/version.ts
-var VERSION = true ? "0.1.6" : "0.0.0-dev";
+var VERSION = true ? "0.1.9" : "0.0.0-dev";
 
 // src/bridge/server.ts
 function createBridgeServer(options = {}) {
   const rpc = options.rpc ?? new RpcClient(options.socketPath ?? daemonSocketPath());
-  const server = new McpServer({ name: "p2p-talent-bridge", version: VERSION });
+  const server = new McpServer(
+    { name: "p2p-talent-bridge", version: VERSION },
+    { capabilities: { logging: {} } }
+  );
+  let initialized = false;
+  let unsubscribe;
+  const queuedEvents = [];
+  const sendEvent = (event) => {
+    void server.server.sendLoggingMessage({ level: "info", logger: "p2p-talent", data: event }).catch(() => {
+    });
+  };
+  const subscribe = rpc.subscribe?.bind(rpc);
+  if (subscribe) {
+    void subscribe((event) => {
+      if (initialized) sendEvent(event);
+      else queuedEvents.push(event);
+    }).then((stop) => {
+      unsubscribe = stop;
+    }).catch(() => {
+    });
+  }
+  server.server.oninitialized = () => {
+    initialized = true;
+    for (const event of queuedEvents.splice(0)) sendEvent(event);
+  };
+  server.server.onclose = () => {
+    unsubscribe?.();
+    unsubscribe = void 0;
+  };
   for (const tool of TOOL_DEFINITIONS) {
     server.registerTool(
       tool.name,
@@ -37014,7 +37125,7 @@ async function runBridge() {
 
 // src/bridge/main.ts
 runBridge().catch((error62) => {
-  process.stderr.write(`[hermes-p2p-talent] p2p-talent-bridge failed: ${String(error62)}
+  process.stderr.write(`[${APP_NAME}] p2p-talent-bridge failed: ${String(error62)}
 `);
   process.exit(1);
 });

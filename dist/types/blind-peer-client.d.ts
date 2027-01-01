@@ -3,6 +3,7 @@ import type { ProfileCard } from './card';
 import type { PremiumCredential } from './credential';
 import type { Db } from './db/database';
 import { type NonceStore } from './envelope';
+import { type ReceivedInboxMessage } from './inbox';
 export interface BlindPeerIdentity {
     pubkey: string;
     publicKey: Uint8Array;
@@ -48,6 +49,7 @@ export declare function syncBlindPeerInbox(options: {
     nonceStore: NonceStore;
     fetchImpl?: typeof fetch;
     nowSeconds?: number;
+    onStored?: (message: ReceivedInboxMessage) => void;
 }): Promise<{
     received: number;
 }>;
@@ -59,6 +61,7 @@ export declare function syncAllBlindPeerInboxes(options: {
     nonceStore: NonceStore;
     fetchImpl?: typeof fetch;
     nowSeconds?: number;
+    onStored?: (message: ReceivedInboxMessage) => void;
 }): Promise<{
     received: number;
     errors: number;

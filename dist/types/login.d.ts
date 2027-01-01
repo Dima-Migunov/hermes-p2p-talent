@@ -1,8 +1,7 @@
 import { type PremiumCredential } from './credential';
 import { type Db } from './db/database';
-export declare const LOGIN_TOKEN_ENV = "HERMES_P2P_TOKEN";
-export declare const BILLING_URL_ENV = "HERMES_P2P_BILLING_URL";
-export declare const ISSUER_PUBKEYS_ENV = "HERMES_P2P_ISSUER_PUBKEYS";
+import { BILLING_URL_ENV, ISSUER_PUBKEYS_ENV, LOGIN_TOKEN_ENV } from './identifiers';
+export { BILLING_URL_ENV, ISSUER_PUBKEYS_ENV, LOGIN_TOKEN_ENV };
 export declare const DEFAULT_BILLING_URL = "https://api.hermes-p2p.net";
 export interface LoginEntitlement {
     premium_credential: PremiumCredential;
