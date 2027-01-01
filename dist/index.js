@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.12" : "0.0.0-dev";
+var VERSION = true ? "0.1.13" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -18,6 +18,9 @@ var ISSUER_PUBKEYS_ENV = "MCP_P2P_TALENT_ISSUER_PUBKEYS";
 var DASHBOARD_HOST_ENV = "MCP_P2P_TALENT_DASHBOARD_HOST";
 var DASHBOARD_PORT_ENV = "MCP_P2P_TALENT_DASHBOARD_PORT";
 var DASHBOARD_URL_ENV = "MCP_P2P_TALENT_DASHBOARD_URL";
+var AGENT_URL_ENV = "MCP_P2P_TALENT_AGENT_URL";
+var AGENT_MODEL_ENV = "MCP_P2P_TALENT_AGENT_MODEL";
+var AGENT_API_KEY_ENV = "MCP_P2P_TALENT_AGENT_API_KEY";
 var DAEMON_SOCKET_ENV = "MCP_P2P_TALENT_DAEMON_SOCKET";
 var MCP_COMMAND_ENV = "MCP_P2P_TALENT_MCP_COMMAND";
 var MCP_ARGS_ENV = "MCP_P2P_TALENT_MCP_ARGS";
@@ -684,6 +687,11 @@ var InterviewService = class {
     const row = this.getRow(sessionId);
     if (!row) throw new Error(`interview session not found: ${sessionId}`);
     return this.toView(row);
+  }
+  /** Lists every interview session in creation order. */
+  listSessions() {
+    const rows = this.options.db.prepare("SELECT * FROM interviews ORDER BY created_at ASC, rowid ASC").all();
+    return rows.map((row) => this.toView(row));
   }
   /** Lists target-side sessions awaiting the local owner's consent decision. */
   listPendingConsent() {
@@ -2069,6 +2077,14 @@ var SearchFunnel = class {
       include_demo: session.includeDemo,
       topics: session.topics,
       counters,
+      candidates: visible.map((candidate) => ({
+        pubkey: candidate.pubkey,
+        tier: candidate.tier,
+        score: candidate.score,
+        card: candidate.card,
+        freshness: candidate.freshness,
+        last_verified_at: candidate.last_verified_at
+      })),
       new_candidates: fresh.map((candidate) => ({
         pubkey: candidate.pubkey,
         tier: candidate.tier,
@@ -3820,7 +3836,7 @@ var RpcClient = class {
 // src/daemon/daemon.ts
 import crypto12 from "node:crypto";
 import fs11 from "node:fs";
-import os9 from "node:os";
+import os10 from "node:os";
 import path10 from "node:path";
 import c from "compact-encoding";
 import Corestore4 from "corestore";
@@ -3903,851 +3919,64 @@ function resolveDashboardConfig(options = {}) {
 import crypto11 from "node:crypto";
 import http2 from "node:http";
 
-// src/dashboard/token.ts
-import crypto10 from "node:crypto";
-import fs10 from "node:fs";
-import path9 from "node:path";
-var TOKEN_PATTERN = /^[0-9a-f]{64}$/;
-var DashboardTokenStore = class {
-  constructor(tokenPath) {
-    this.tokenPath = tokenPath;
+// src/agent-config.ts
+import os8 from "node:os";
+var DEFAULT_AGENT_URL = "http://127.0.0.1:8642/v1";
+var DEFAULT_AGENT_MODEL = "hermes-agent";
+function validateAgentUrl(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty http(s) URL`);
   }
-  tokenPath;
-  /** Returns the current token, creating or rotating the file when missing or invalid. */
-  ensure() {
-    const existing = this.readExisting();
-    if (existing) return existing;
-    return this.rotate();
-  }
-  /** Generates a new random token and persists it with mode 0600. */
-  rotate() {
-    const token = crypto10.randomBytes(32).toString("hex");
-    fs10.mkdirSync(path9.dirname(this.tokenPath), { recursive: true, mode: 448 });
-    fs10.writeFileSync(this.tokenPath, `${token}
-`, { mode: 384 });
-    fs10.chmodSync(this.tokenPath, 384);
-    return token;
-  }
-  readExisting() {
-    try {
-      const value = fs10.readFileSync(this.tokenPath, "utf8").trim();
-      return TOKEN_PATTERN.test(value) ? value : void 0;
-    } catch {
-      return void 0;
-    }
-  }
-};
-
-// src/dashboard/server.ts
-var DASHBOARD_HOST = "127.0.0.1";
-var DASHBOARD_READ_METHODS = [
-  "node_status",
-  "get_profile",
-  "inbox_get",
-  "interview_list_pending",
-  "search_list",
-  "search_status",
-  "get_feed_updates"
-];
-var DASHBOARD_ACTION_METHODS = ["interview_record_consent", "search_stop"];
-var DASHBOARD_ALLOWED_METHODS = /* @__PURE__ */ new Set([
-  ...DASHBOARD_READ_METHODS,
-  ...DASHBOARD_ACTION_METHODS
-]);
-var MAX_BODY_BYTES = 64 * 1024;
-var DashboardHttpError = class extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-    this.name = "DashboardHttpError";
-  }
-  status;
-};
-function sendJson(res, status, body) {
-  if (res.headersSent) return;
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store"
-  });
-  res.end(JSON.stringify(body));
-}
-function sendHtml(res, status, html) {
-  if (res.headersSent) return;
-  res.writeHead(status, {
-    "content-type": "text/html; charset=utf-8",
-    "cache-control": "no-store"
-  });
-  res.end(html);
-}
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-function isDaemonUnavailable(error) {
-  if (error instanceof DaemonUnavailableError) return true;
-  if (error && typeof error === "object" && error.code === "DAEMON_UNAVAILABLE") {
-    return true;
-  }
-  return error instanceof Error && /daemon unavailable/i.test(error.message);
-}
-function isAuthorized(req, tokenStore) {
-  const header = req.headers.authorization;
-  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
-  const provided = Buffer.from(header.slice("Bearer ".length).trim(), "utf8");
-  const expected = Buffer.from(tokenStore.ensure(), "utf8");
-  return provided.length === expected.length && crypto11.timingSafeEqual(provided, expected);
-}
-async function readJsonBody(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.byteLength;
-    if (size > MAX_BODY_BYTES) throw new DashboardHttpError(413, "request body too large");
-    chunks.push(buffer);
-  }
-  if (size === 0) return {};
+  const trimmed = value.trim();
   let parsed;
   try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    parsed = new URL(trimmed);
   } catch {
-    throw new DashboardHttpError(400, "invalid JSON body");
+    throw new Error(`${field} must be a valid http(s) URL`);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new DashboardHttpError(400, "JSON body must be an object");
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${field} must use http or https`);
   }
-  return parsed;
+  return trimmed;
 }
-function parseSince(value) {
-  if (value === null || value.trim() === "") return 0;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) throw new DashboardHttpError(400, "since must be a number");
-  return parsed;
-}
-var DASHBOARD_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>P2P Talent Dashboard</title>
-<link rel="icon" href="data:,">
-<style>
-  :root {
-    --bg: #f4f6f9;
-    --card: #ffffff;
-    --border: #dbe1e8;
-    --text: #1b2430;
-    --muted: #5d6978;
-    --accent: #2563eb;
-    --danger: #b42318;
-    --soft: #f8fafc;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    background: var(--bg);
-    color: var(--text);
-  }
-  header { background: #0f172a; color: #fff; padding: 20px 24px; }
-  header h1 { margin: 0; font-size: 22px; }
-  header p { margin: 6px 0 0; color: #cbd5e1; font-size: 14px; }
-  header code { color: #e2e8f0; }
-  main { max-width: 1120px; margin: 0 auto; padding: 22px; display: grid; gap: 16px; }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 16px 18px;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-  }
-  .card h2 { margin: 0 0 12px; font-size: 16px; }
-  .auth { display: grid; gap: 8px; }
-  .auth label { font-size: 13px; color: var(--muted); }
-  .auth-row { display: flex; flex-wrap: wrap; gap: 8px; }
-  input[type="password"] {
-    flex: 1 1 320px;
-    min-width: 0;
-    padding: 9px 11px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    font: inherit;
-  }
-  button {
-    padding: 9px 14px;
-    border: 0;
-    border-radius: 7px;
-    background: var(--accent);
-    color: #fff;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button:hover { filter: brightness(0.95); }
-  button:disabled { opacity: 0.55; cursor: default; }
-  button.secondary { background: #e8edf5; color: var(--text); }
-  button.danger { background: var(--danger); }
-  #error {
-    display: none;
-    margin-top: 4px;
-    padding: 9px 11px;
-    border: 1px solid #fecdca;
-    border-radius: 7px;
-    background: #fef3f2;
-    color: var(--danger);
-    font-size: 14px;
-  }
-  .summary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 10px;
-  }
-  .summary-item {
-    padding: 10px 12px;
-    border: 1px solid #e2e8f0;
-    border-radius: 7px;
-    background: var(--soft);
-    overflow-wrap: anywhere;
-  }
-  .summary-label {
-    color: var(--muted);
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-  .summary-value { margin-top: 4px; font-size: 13px; }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-    gap: 16px;
-  }
-  .row {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 10px 0;
-    border-top: 1px solid #eef2f7;
-  }
-  .row:first-child { border-top: 0; padding-top: 0; }
-  .row-main { min-width: 0; overflow-wrap: anywhere; flex: 1; }
-  .row-title { font-weight: 600; font-size: 14px; }
-  .row-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
-  .row-actions { display: flex; gap: 6px; flex-shrink: 0; }
-  .empty { color: var(--muted); font-size: 14px; margin: 0; }
-  .profile-summary { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
-  .files { margin-top: 14px; }
-  .payload { margin-top: 8px; }
-  pre {
-    margin: 0;
-    padding: 10px 12px;
-    max-height: 260px;
-    overflow: auto;
-    border: 1px solid #e2e8f0;
-    border-radius: 7px;
-    background: var(--soft);
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .hidden { display: none !important; }
-  @media (max-width: 700px) {
-    header { padding: 16px; }
-    main { padding: 14px; }
-    .grid { grid-template-columns: 1fr; }
-  }
-</style>
-</head>
-<body>
-<header>
-  <h1>P2P Talent Dashboard</h1>
-  <p>Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code> to view node data.</p>
-</header>
-<main>
-  <section class="card">
-    <form id="auth-form" class="auth" autocomplete="off">
-      <label for="token">Dashboard token</label>
-      <div class="auth-row">
-        <input id="token" type="password" size="72" placeholder="dashboard token" autocomplete="off" spellcheck="false">
-        <button id="load" type="submit">Load dashboard</button>
-        <button id="clear" type="button" class="secondary">Clear</button>
-      </div>
-      <div id="error" role="alert"></div>
-    </form>
-  </section>
-  <div id="dashboard-body" class="hidden">
-    <section class="card">
-      <h2>Node status</h2>
-      <div id="status-summary" class="summary"></div>
-    </section>
-    <div class="grid">
-      <section class="card">
-        <h2>Profile</h2>
-        <div id="profile"></div>
-      </section>
-      <section class="card">
-        <h2>Inbox</h2>
-        <div id="inbox"></div>
-      </section>
-      <section class="card">
-        <h2>Pending consents</h2>
-        <div id="interviews"></div>
-      </section>
-      <section class="card">
-        <h2>Search</h2>
-        <div id="searches"></div>
-      </section>
-      <section class="card">
-        <h2>Feed</h2>
-        <div id="feed"></div>
-      </section>
-    </div>
-  </div>
-</main>
-<script>
-(function () {
-  var TOKEN_STORAGE_KEY = 'p2p-talent-dashboard-token';
-  var tokenInput = document.getElementById('token');
-  var authForm = document.getElementById('auth-form');
-  var loadButton = document.getElementById('load');
-  var clearButton = document.getElementById('clear');
-  var errorBox = document.getElementById('error');
-  var body = document.getElementById('dashboard-body');
-  var summaryEl = document.getElementById('status-summary');
-  var profileEl = document.getElementById('profile');
-  var inboxEl = document.getElementById('inbox');
-  var interviewsEl = document.getElementById('interviews');
-  var searchesEl = document.getElementById('searches');
-  var feedEl = document.getElementById('feed');
-
-  function showError(message) {
-    errorBox.textContent = message;
-    errorBox.style.display = 'block';
-  }
-  function clearError() {
-    errorBox.style.display = 'none';
-    errorBox.textContent = '';
-  }
-  function readStoredToken() {
-    try {
-      return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
-    } catch (error) {
-      return '';
-    }
-  }
-  function storeToken(token) {
-    try {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } catch (error) {}
-  }
-  function forgetStoredToken() {
-    try {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    } catch (error) {}
-  }
-  function makeElement(tag, className, text) {
-    var node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
-  function shorten(value) {
-    if (typeof value !== 'string') return '';
-    return value.length > 18 ? value.slice(0, 12) + '...' + value.slice(-4) : value;
-  }
-  function formatTime(value) {
-    if (typeof value !== 'number') return String(value);
-    try { return new Date(value).toLocaleString(); } catch (error) { return String(value); }
-  }
-  function emptyState(text) {
-    return makeElement('p', 'empty', text);
-  }
-  function api(path, options) {
-    options = options || {};
-    var headers = { Authorization: 'Bearer ' + tokenInput.value.trim() };
-    if (options.body) headers['Content-Type'] = 'application/json';
-    return fetch(path, {
-      method: options.method || 'GET',
-      headers: headers,
-      cache: 'no-store',
-      body: options.body
-    }).then(function (response) {
-      return response.text().then(function (text) {
-        var data = null;
-        if (text) {
-          try { data = JSON.parse(text); } catch (error) { data = text; }
-        }
-        if (!response.ok) {
-          var detail = '';
-          if (data && typeof data === 'object') {
-            detail = data.error ? String(data.error) : '';
-            if (data.message) detail = (detail ? detail + ': ' : '') + String(data.message);
-          } else if (typeof data === 'string') {
-            detail = data;
-          }
-          var message;
-          if (response.status === 401) {
-            message = 'Invalid dashboard token. Paste the token from ~/.mcp-p2p-talent/dashboard.token.';
-          } else if (response.status === 503) {
-            message = 'Daemon unavailable: ' + (detail || ('HTTP ' + response.status));
-          } else {
-            message = detail || ('Request failed: HTTP ' + response.status);
-          }
-          var error = new Error(message);
-          error.status = response.status;
-          throw error;
-        }
-        return data;
-      });
-    });
-  }
-  function actionButton(label, className, handler) {
-    var button = makeElement('button', className, label);
-    button.type = 'button';
-    button.addEventListener('click', function () {
-      button.disabled = true;
-      clearError();
-      handler().then(function () {
-        return loadAll();
-      }).then(function () {
-        button.disabled = false;
-      }, function (error) {
-        button.disabled = false;
-        showError(error.message);
-      });
-    });
-    return button;
-  }
-  function renderSummary(status) {
-    summaryEl.innerHTML = '';
-    var items = [
-      ['Pubkey', status && status.pubkey ? status.pubkey : '-'],
-      ['Version', status && status.version ? status.version : '-'],
-      ['Premium', status && status.premium ? 'yes' : 'no'],
-      ['Dashboard URL', status && status.dashboard_url ? status.dashboard_url : '-'],
-      ['Topics', status && status.topics ? String(status.topics.length) : '0'],
-      ['Peers', status && status.peers ? String(status.peers.length) : '0']
-    ];
-    items.forEach(function (item) {
-      var block = makeElement('div', 'summary-item');
-      block.appendChild(makeElement('div', 'summary-label', item[0]));
-      block.appendChild(makeElement('div', 'summary-value', item[1]));
-      summaryEl.appendChild(block);
-    });
-  }
-  function renderProfile(profile) {
-    profileEl.innerHTML = '';
-    if (!profile || !profile.card) {
-      profileEl.appendChild(emptyState('No published profile card yet.'));
-    } else {
-      var card = profile.card;
-      var grid = makeElement('div', 'summary');
-      var fields = [
-        ['Name', card.profile.name],
-        ['Role', card.profile.role_or_focus],
-        ['Status', card.status],
-        ['Tier', card.tier],
-        ['Entity', card.entity_type],
-        ['Skills', (card.profile.skills || []).join(', ')]
-      ];
-      fields.forEach(function (field) {
-        var block = makeElement('div', 'summary-item');
-        block.appendChild(makeElement('div', 'summary-label', field[0]));
-        block.appendChild(makeElement('div', 'summary-value', field[1] || '-'));
-        grid.appendChild(block);
-      });
-      profileEl.appendChild(grid);
-      if (card.profile.summary) {
-        profileEl.appendChild(makeElement('p', 'profile-summary', card.profile.summary));
-      }
-    }
-    var files = profile && profile.files ? profile.files : [];
-    var filesBlock = makeElement('div', 'files');
-    filesBlock.appendChild(makeElement('div', 'summary-label', 'Portfolio files (' + files.length + ')'));
-    if (!files.length) {
-      filesBlock.appendChild(emptyState('No portfolio files.'));
-    } else {
-      files.forEach(function (file) {
-        filesBlock.appendChild(
-          makeElement('div', 'row-sub', file.path + ' (' + file.size + ' bytes)')
-        );
-      });
-    }
-    profileEl.appendChild(filesBlock);
-  }
-  function renderInbox(result) {
-    inboxEl.innerHTML = '';
-    var messages = result && result.messages ? result.messages : [];
-    if (!messages.length) {
-      inboxEl.appendChild(emptyState('No Inbox messages.'));
-      return;
-    }
-    messages.forEach(function (message) {
-      var row = makeElement('div', 'row');
-      var main = makeElement('div', 'row-main');
-      main.appendChild(
-        makeElement(
-          'div',
-          'row-title',
-          (message.type || 'message') + ' from ' + shorten(message.from_pubkey)
-        )
-      );
-      main.appendChild(makeElement('div', 'row-sub', 'Received: ' + formatTime(message.received_at)));
-      main.appendChild(makeElement('pre', 'payload', JSON.stringify(message.payload, null, 2)));
-      row.appendChild(main);
-      inboxEl.appendChild(row);
-    });
-  }
-  function renderFeed(result) {
-    feedEl.innerHTML = '';
-    var updates = result && result.updates ? result.updates : [];
-    if (!updates.length) {
-      feedEl.appendChild(emptyState('No feed updates.'));
-      return;
-    }
-    updates.forEach(function (update) {
-      var row = makeElement('div', 'row');
-      var main = makeElement('div', 'row-main');
-      main.appendChild(makeElement('div', 'row-title', update.path));
-      main.appendChild(
-        makeElement(
-          'div',
-          'row-sub',
-          formatTime(update.published_at) + ' - ' + shorten(update.pubkey)
-        )
-      );
-      row.appendChild(main);
-      feedEl.appendChild(row);
-    });
-  }
-  function renderInterviews(result) {
-    interviewsEl.innerHTML = '';
-    var sessions = result && result.sessions ? result.sessions : [];
-    if (!sessions.length) {
-      interviewsEl.appendChild(emptyState('No pending interview consents.'));
-      return;
-    }
-    sessions.forEach(function (session) {
-      var row = makeElement('div', 'row');
-      var main = makeElement('div', 'row-main');
-      main.appendChild(makeElement('div', 'row-title', session.session_id));
-      main.appendChild(
-        makeElement(
-          'div',
-          'row-sub',
-          'Peer: ' + shorten(session.peer_pubkey) + ' - state: ' + session.state
-        )
-      );
-      row.appendChild(main);
-      var actions = makeElement('div', 'row-actions');
-      actions.appendChild(
-        actionButton('Grant', '', function () {
-          return api('/api/consent', {
-            method: 'POST',
-            body: JSON.stringify({ session_id: session.session_id, granted: true })
-          });
-        })
-      );
-      actions.appendChild(
-        actionButton('Deny', 'danger', function () {
-          return api('/api/consent', {
-            method: 'POST',
-            body: JSON.stringify({ session_id: session.session_id, granted: false })
-          });
-        })
-      );
-      row.appendChild(actions);
-      interviewsEl.appendChild(row);
-    });
-  }
-  function renderSearches(result) {
-    searchesEl.innerHTML = '';
-    var searches = result && result.searches ? result.searches : [];
-    if (!searches.length) {
-      searchesEl.appendChild(emptyState('No active searches.'));
-      return;
-    }
-    searches.forEach(function (search) {
-      var row = makeElement('div', 'row');
-      var main = makeElement('div', 'row-main');
-      main.appendChild(makeElement('div', 'row-title', search.search_id));
-      main.appendChild(
-        makeElement(
-          'div',
-          'row-sub',
-          'Skills: ' + (search.skills || []).join(', ') +
-            ' - entity: ' + (search.entity_type || 'any') +
-            ' - demo: ' + (search.include_demo ? 'yes' : 'no')
-        )
-      );
-      var details = makeElement('pre', 'payload search-details hidden', 'Loading details...');
-      main.appendChild(details);
-      row.appendChild(main);
-      var actions = makeElement('div', 'row-actions');
-      actions.appendChild(
-        actionButton('Stop', 'danger', function () {
-          return api('/api/search/stop', {
-            method: 'POST',
-            body: JSON.stringify({ search_id: search.search_id })
-          });
-        })
-      );
-      row.appendChild(actions);
-      searchesEl.appendChild(row);
-      api('/api/search/' + encodeURIComponent(search.search_id))
-        .then(function (status) {
-          details.textContent = JSON.stringify(status, null, 2);
-          details.classList.remove('hidden');
-        })
-        .catch(function (error) {
-          details.textContent = error.message;
-          details.classList.remove('hidden');
-        });
-    });
-  }
-  function loadAll() {
-    clearError();
-    var token = tokenInput.value.trim();
-    if (!token) {
-      showError('Enter the dashboard token from ~/.mcp-p2p-talent/dashboard.token.');
-      body.classList.add('hidden');
-      return Promise.resolve();
-    }
-    loadButton.disabled = true;
-    return Promise.all([
-      api('/api/status'),
-      api('/api/profile'),
-      api('/api/inbox'),
-      api('/api/feed'),
-      api('/api/interviews'),
-      api('/api/search')
-    ]).then(function (results) {
-      storeToken(token);
-      renderSummary(results[0]);
-      renderProfile(results[1]);
-      renderInbox(results[2]);
-      renderFeed(results[3]);
-      renderInterviews(results[4]);
-      renderSearches(results[5]);
-      body.classList.remove('hidden');
-    }).catch(function (error) {
-      showError(error.message);
-      if (error.status === 401) {
-        forgetStoredToken();
-        body.classList.add('hidden');
-        tokenInput.focus();
-      }
-    }).then(function () {
-      loadButton.disabled = false;
-    }, function () {
-      loadButton.disabled = false;
-    });
-  }
-  authForm.addEventListener('submit', function (event) {
-    event.preventDefault();
-    loadAll();
-  });
-  clearButton.addEventListener('click', function () {
-    tokenInput.value = '';
-    forgetStoredToken();
-    body.classList.add('hidden');
-    clearError();
-    tokenInput.focus();
-  });
-  var storedToken = readStoredToken();
-  if (storedToken) {
-    tokenInput.value = storedToken;
-    loadAll();
-  } else {
-    tokenInput.focus();
-  }
-})();
-</script>
-</body>
-</html>`;
-async function handleRequest(req, res, tokenStore, invoke) {
-  const method = req.method ?? "GET";
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const pathname = url.pathname;
-  if (method === "GET" && pathname === "/") {
-    sendHtml(res, 200, DASHBOARD_HTML);
-    return;
-  }
-  if (method === "GET" && pathname === "/favicon.ico") {
-    if (!res.headersSent) {
-      res.writeHead(204, { "cache-control": "no-store" });
-      res.end();
-    }
-    return;
-  }
-  if (!isAuthorized(req, tokenStore)) {
-    sendJson(res, 401, { error: "unauthorized" });
-    return;
-  }
-  const respond = async (run) => {
-    try {
-      const data = await run();
-      sendJson(res, 200, data);
-    } catch (error) {
-      if (isDaemonUnavailable(error)) {
-        sendJson(res, 503, { error: "daemon unavailable", message: errorMessage(error) });
-      } else if (error instanceof DashboardHttpError) {
-        sendJson(res, error.status, { error: error.message });
-      } else {
-        sendJson(res, 500, { error: errorMessage(error) });
-      }
-    }
-  };
-  if (method === "GET") {
-    if (pathname === "/api/status") {
-      await respond(() => invoke("node_status"));
-      return;
-    }
-    if (pathname === "/api/profile") {
-      await respond(() => invoke("get_profile", {}));
-      return;
-    }
-    if (pathname === "/api/inbox") {
-      let since;
-      try {
-        since = parseSince(url.searchParams.get("since"));
-      } catch (error) {
-        sendJson(res, 400, { error: errorMessage(error) });
-        return;
-      }
-      await respond(() => invoke("inbox_get", { since_timestamp: since }));
-      return;
-    }
-    if (pathname === "/api/interviews") {
-      await respond(() => invoke("interview_list_pending", {}));
-      return;
-    }
-    if (pathname === "/api/search") {
-      await respond(() => invoke("search_list"));
-      return;
-    }
-    if (pathname.startsWith("/api/search/")) {
-      const searchId = decodeURIComponent(pathname.slice("/api/search/".length));
-      if (!searchId) {
-        sendJson(res, 400, { error: "search_id is required" });
-        return;
-      }
-      await respond(() => invoke("search_status", { search_id: searchId }));
-      return;
-    }
-    if (pathname === "/api/feed") {
-      let since;
-      try {
-        since = parseSince(url.searchParams.get("since"));
-      } catch (error) {
-        sendJson(res, 400, { error: errorMessage(error) });
-        return;
-      }
-      await respond(() => invoke("get_feed_updates", { since_timestamp: since }));
-      return;
-    }
-    sendJson(res, 404, { error: "not found" });
-    return;
-  }
-  if (method === "POST") {
-    if (pathname === "/api/consent") {
-      let body;
-      try {
-        body = await readJsonBody(req);
-      } catch (error) {
-        const status = error instanceof DashboardHttpError ? error.status : 400;
-        sendJson(res, status, { error: errorMessage(error) });
-        return;
-      }
-      const sessionId = body.session_id;
-      const granted = body.granted;
-      if (typeof sessionId !== "string" || sessionId.length === 0 || typeof granted !== "boolean") {
-        sendJson(res, 400, { error: "session_id (string) and granted (boolean) are required" });
-        return;
-      }
-      await respond(
-        () => invoke("interview_record_consent", { session_id: sessionId, granted })
-      );
-      return;
-    }
-    if (pathname === "/api/search/stop") {
-      let body;
-      try {
-        body = await readJsonBody(req);
-      } catch (error) {
-        const status = error instanceof DashboardHttpError ? error.status : 400;
-        sendJson(res, status, { error: errorMessage(error) });
-        return;
-      }
-      const searchId = body.search_id;
-      if (typeof searchId !== "string" || searchId.length === 0) {
-        sendJson(res, 400, { error: "search_id (string) is required" });
-        return;
-      }
-      await respond(() => invoke("search_stop", { search_id: searchId }));
-      return;
-    }
-    sendJson(res, 404, { error: "not found" });
-    return;
-  }
-  sendJson(res, 405, { error: "method not allowed" });
-}
-async function startDashboardServer(options) {
-  const host = validateDashboardHost(options.host ?? DASHBOARD_HOST, "dashboard.host");
-  const tokenStore = options.tokenStore ?? new DashboardTokenStore(dashboardTokenPath(options.home));
-  tokenStore.ensure();
-  const port = validateDashboardPort(options.port ?? 0, "dashboard.port");
-  const invoke = async (method, params) => {
-    if (!DASHBOARD_ALLOWED_METHODS.has(method)) {
-      throw new DashboardHttpError(403, `method not allowed in the dashboard: ${method}`);
-    }
-    return await options.dispatch(method, params);
-  };
-  const server = http2.createServer((req, res) => {
-    void handleRequest(req, res, tokenStore, invoke).catch((error) => {
-      sendJson(res, 500, { error: errorMessage(error) });
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  const address = server.address();
-  return {
-    url: `http://${host}:${address.port}`,
-    port: address.port,
-    tokenPath: tokenStore.tokenPath,
-    close: () => new Promise((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    })
-  };
-}
-
-// src/daemon-config.ts
-import os8 from "node:os";
-function validateDaemonSocket(value, field) {
+function validateAgentModel(value, field) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`${field} must be a non-empty string`);
   }
   return value;
 }
-function configuredDaemonSocket(home) {
-  const config = readConfig(home);
-  if (config.daemon === void 0) return void 0;
-  if (!isRecord(config.daemon)) throw new Error("daemon must be an object in config.json");
-  if (config.daemon.socket === void 0) return void 0;
-  return validateDaemonSocket(config.daemon.socket, "daemon.socket");
+function validateAgentApiKey(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
 }
-function resolveDaemonSocketPath(options = {}) {
+function configuredAgentConfig(home) {
+  const config = readConfig(home);
+  if (config.agent === void 0) return {};
+  if (!isRecord(config.agent)) throw new Error("agent must be an object in config.json");
+  const agent = config.agent;
+  const patch = {};
+  if (agent.url !== void 0) patch.url = validateAgentUrl(agent.url, "agent.url");
+  if (agent.model !== void 0) patch.model = validateAgentModel(agent.model, "agent.model");
+  if (agent.api_key !== void 0) {
+    patch.api_key = validateAgentApiKey(agent.api_key, "agent.api_key");
+  }
+  return patch;
+}
+function resolveAgentConfig(options = {}) {
   const home = options.home ?? os8.homedir();
   const env = options.env ?? process.env;
-  const configured = configuredDaemonSocket(home);
-  const override = env[DAEMON_SOCKET_ENV];
-  if (override !== void 0) return validateDaemonSocket(override, DAEMON_SOCKET_ENV);
-  return configured ?? daemonSocketPath(home);
+  const configured = configuredAgentConfig(home);
+  const urlRaw = env[AGENT_URL_ENV];
+  const modelRaw = env[AGENT_MODEL_ENV];
+  const apiKeyRaw = env[AGENT_API_KEY_ENV];
+  const url = urlRaw !== void 0 ? validateAgentUrl(urlRaw, AGENT_URL_ENV) : configured.url ?? DEFAULT_AGENT_URL;
+  const model = modelRaw !== void 0 ? validateAgentModel(modelRaw, AGENT_MODEL_ENV) : configured.model ?? DEFAULT_AGENT_MODEL;
+  const apiKey = apiKeyRaw !== void 0 ? validateAgentApiKey(apiKeyRaw, AGENT_API_KEY_ENV) : configured.api_key;
+  const result = { url, model };
+  if (apiKey !== void 0) result.api_key = apiKey;
+  return result;
 }
 
 // src/tools.ts
@@ -4877,6 +4106,2141 @@ function toolInputSchema(name) {
   return z4.object(tool.shape);
 }
 
+// src/dashboard/token.ts
+import crypto10 from "node:crypto";
+import fs10 from "node:fs";
+import path9 from "node:path";
+var TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+var DashboardTokenStore = class {
+  constructor(tokenPath) {
+    this.tokenPath = tokenPath;
+  }
+  tokenPath;
+  /** Returns the current token, creating or rotating the file when missing or invalid. */
+  ensure() {
+    const existing = this.readExisting();
+    if (existing) return existing;
+    return this.rotate();
+  }
+  /** Generates a new random token and persists it with mode 0600. */
+  rotate() {
+    const token = crypto10.randomBytes(32).toString("hex");
+    fs10.mkdirSync(path9.dirname(this.tokenPath), { recursive: true, mode: 448 });
+    fs10.writeFileSync(this.tokenPath, `${token}
+`, { mode: 384 });
+    fs10.chmodSync(this.tokenPath, 384);
+    return token;
+  }
+  readExisting() {
+    try {
+      const value = fs10.readFileSync(this.tokenPath, "utf8").trim();
+      return TOKEN_PATTERN.test(value) ? value : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+};
+
+// src/dashboard/ui.ts
+var DASHBOARD_HTML = String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P Talent Dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --border: #dbe1e8;
+    --text: #1b2430;
+    --muted: #5d6978;
+    --accent: #2563eb;
+    --danger: #b42318;
+    --success: #067647;
+    --soft: #f8fafc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header { background: #0f172a; color: #fff; padding: 20px 24px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 6px 0 0; color: #cbd5e1; font-size: 14px; }
+  header code { color: #e2e8f0; }
+  main { max-width: 1120px; margin: 0 auto; padding: 22px; display: grid; gap: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+  .card h2 { margin: 0; font-size: 16px; }
+  .card h3 { margin: 18px 0 10px; font-size: 14px; color: var(--muted); }
+  .auth { display: grid; gap: 8px; }
+  .auth label { font-size: 13px; color: var(--muted); }
+  .auth-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input[type="password"], input[type="text"], input[type="number"], select, textarea {
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font: inherit;
+    background: #fff;
+    color: var(--text);
+  }
+  input[type="password"] { flex: 1 1 320px; }
+  textarea { width: 100%; resize: vertical; }
+  button {
+    padding: 9px 14px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(0.95); }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button.secondary { background: #e8edf5; color: var(--text); }
+  button.danger { background: var(--danger); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .tab {
+    background: #e8edf5;
+    color: var(--text);
+    padding: 8px 12px;
+  }
+  .tab.active { background: var(--accent); color: #fff; }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .panel-head .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+  #error {
+    display: none;
+    margin-top: 4px;
+    padding: 9px 11px;
+    border: 1px solid #fecdca;
+    border-radius: 7px;
+    background: #fef3f2;
+    color: var(--danger);
+    font-size: 14px;
+  }
+  .message {
+    margin: 8px 0;
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .message.error { border-color: #fecdca; background: #fef3f2; color: var(--danger); }
+  .message.success { border-color: #abefc6; background: #ecfdf3; color: var(--success); }
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+  }
+  .summary-item {
+    padding: 10px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    background: var(--soft);
+    overflow-wrap: anywhere;
+  }
+  .summary-label {
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .summary-value { margin-top: 4px; font-size: 13px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px;
+  }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid #eef2f7;
+  }
+  .row:first-child { border-top: 0; padding-top: 0; }
+  .row.pending { background: #fffaeb; border-left: 3px solid #f79009; padding-left: 8px; }
+  .row-main { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+  .row-title { font-weight: 600; font-size: 14px; }
+  .row-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .row-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
+  .empty { color: var(--muted); font-size: 14px; margin: 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .profile-summary { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  .files { margin-top: 14px; }
+  .payload { margin-top: 8px; }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px 14px;
+    align-items: end;
+  }
+  .form-grid label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  .form-grid label.inline { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  .form-grid .full { grid-column: 1 / -1; }
+  .candidate-card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin: 10px 0; background: var(--soft); }
+  .chat { display: grid; gap: 10px; margin: 12px 0; }
+  .chat-message { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; background: var(--soft); }
+  .chat-message.user { border-color: #bfdbfe; background: #eff6ff; }
+  .chat-role { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+  .chat-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+  .agent-compose { display: grid; gap: 8px; }
+  .activity { margin: 8px 0; padding: 8px 10px; border-radius: 7px; background: #eef2ff; color: #3730a3; font-size: 12px; }
+  pre {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 260px;
+    overflow: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    background: var(--soft);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .hidden { display: none !important; }
+  @media (max-width: 700px) {
+    header { padding: 16px; }
+    main { padding: 14px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>P2P Talent Dashboard</h1>
+  <p>Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code> to control your node.</p>
+</header>
+<main>
+  <section class="card">
+    <form id="auth-form" class="auth" autocomplete="off">
+      <label for="token">Dashboard token</label>
+      <div class="auth-row">
+        <input id="token" type="password" size="72" placeholder="dashboard token" autocomplete="off" spellcheck="false">
+        <button id="load" type="submit">Load dashboard</button>
+        <button id="clear" type="button" class="secondary">Clear</button>
+      </div>
+      <div id="error" role="alert"></div>
+    </form>
+  </section>
+  <div id="dashboard-body" class="hidden">
+    <nav id="tabs" class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="status" role="tab" aria-selected="true">Status</button>
+      <button type="button" class="tab" data-tab="profile" role="tab" aria-selected="false">Profile</button>
+      <button type="button" class="tab" data-tab="inbox" role="tab" aria-selected="false">Inbox</button>
+      <button type="button" class="tab" data-tab="search" role="tab" aria-selected="false">Search</button>
+      <button type="button" class="tab" data-tab="feed" role="tab" aria-selected="false">Feed</button>
+      <button type="button" class="tab" data-tab="interviews" role="tab" aria-selected="false">Interviews</button>
+      <button type="button" class="tab" data-tab="premium" role="tab" aria-selected="false">Premium</button>
+      <button type="button" class="tab" data-tab="agent" role="tab" aria-selected="false">Agent</button>
+    </nav>
+
+    <section class="panel card" data-panel="status">
+      <div class="panel-head">
+        <h2>Status</h2>
+        <button type="button" class="secondary" id="refresh-status">Refresh</button>
+      </div>
+      <div id="status-message" class="message hidden"></div>
+      <div id="status-summary" class="summary"></div>
+    </section>
+
+    <section class="panel card hidden" data-panel="profile">
+      <div class="panel-head">
+        <h2>Profile</h2>
+        <div class="row-actions">
+          <button type="button" class="secondary" id="improve-profile">Improve with agent</button>
+          <button type="button" class="secondary" id="refresh-profile">Refresh</button>
+        </div>
+      </div>
+      <div id="profile-message" class="message hidden"></div>
+      <div id="profile-view"></div>
+      <h3>Edit profile card</h3>
+      <form id="profile-form" class="form-grid">
+        <label>Name <input id="profile-name" type="text" required></label>
+        <label>Role or focus <input id="profile-role" type="text" required></label>
+        <label class="full">Summary <textarea id="profile-summary" rows="4"></textarea></label>
+        <label>Skills (comma separated) <input id="profile-skills" type="text"></label>
+        <label>Team size <input id="profile-team-size" type="number" min="0" step="1"></label>
+        <label>Rate amount <input id="profile-rate-amount" type="number" min="0" step="any"></label>
+        <label>Rate currency <input id="profile-rate-currency" type="text" value="USD"></label>
+        <label>Rate unit
+          <select id="profile-rate-unit">
+            <option value="hour">hour</option>
+            <option value="project">project</option>
+            <option value="month">month</option>
+          </select>
+        </label>
+        <label>Work format (comma separated) <input id="profile-work-format" type="text"></label>
+        <label>Entity type
+          <select id="profile-entity-type">
+            <option value="individual">individual</option>
+            <option value="organization">organization</option>
+          </select>
+        </label>
+        <label>Status
+          <select id="profile-status">
+            <option value="available">available</option>
+            <option value="busy">busy</option>
+            <option value="hiring">hiring</option>
+          </select>
+        </label>
+        <div class="full"><button type="submit">Save profile</button></div>
+      </form>
+      <h3>Portfolio files</h3>
+      <div id="portfolio-files"></div>
+      <form id="portfolio-form" class="form-grid">
+        <label>File path <input id="portfolio-path" type="text" placeholder="posts/note.md"></label>
+        <label>Encoding
+          <select id="portfolio-encoding">
+            <option value="utf8">utf8</option>
+            <option value="base64">base64</option>
+          </select>
+        </label>
+        <label class="full">Content <textarea id="portfolio-content" rows="4"></textarea></label>
+        <label class="full">Upload file (encoded as base64) <input id="portfolio-file" type="file"></label>
+        <div class="full row-actions">
+          <button type="submit">Save portfolio file</button>
+          <span id="portfolio-file-name" class="muted"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel card hidden" data-panel="inbox">
+      <div class="panel-head">
+        <h2>Inbox</h2>
+        <button type="button" class="secondary" id="refresh-inbox">Refresh</button>
+      </div>
+      <div id="inbox-message" class="message hidden"></div>
+      <div id="inbox"></div>
+      <h3>Send message</h3>
+      <div id="inbox-reply-hint" class="muted"></div>
+      <form id="inbox-form" class="form-grid">
+        <label>Target pubkey <input id="inbox-target" type="text"></label>
+        <label>Type <input id="inbox-type" type="text" value="message"></label>
+        <label class="full">Message <textarea id="inbox-text" rows="3"></textarea></label>
+        <div class="full row-actions">
+          <button type="submit">Send message</button>
+          <button type="button" class="secondary" id="inbox-reset">New message</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel card hidden" data-panel="search">
+      <div class="panel-head">
+        <h2>Search</h2>
+        <button type="button" class="secondary" id="refresh-search">Refresh</button>
+      </div>
+      <div id="search-message" class="message hidden"></div>
+      <h3>Start search</h3>
+      <form id="search-form" class="form-grid">
+        <label>Skills (comma separated) <input id="search-skills" type="text" placeholder="python, ai-agents"></label>
+        <label>Entity type
+          <select id="search-entity">
+            <option value="">any</option>
+            <option value="individual">individual</option>
+            <option value="organization">organization</option>
+          </select>
+        </label>
+        <label class="inline"><input id="search-include-demo" type="checkbox"> Include demo</label>
+        <div><button type="submit">Start search</button></div>
+      </form>
+      <h3>Active searches</h3>
+      <div id="searches"></div>
+      <h3>Search details</h3>
+      <div id="search-details"></div>
+    </section>
+
+    <section class="panel card hidden" data-panel="feed">
+      <div class="panel-head">
+        <h2>Feed</h2>
+        <button type="button" class="secondary" id="refresh-feed">Refresh</button>
+      </div>
+      <div id="feed-message" class="message hidden"></div>
+      <div class="form-grid">
+        <label>Since timestamp (ms) <input id="feed-since" type="number" min="0" value="0"></label>
+        <div><button type="button" id="load-feed">Load feed</button></div>
+      </div>
+      <div id="feed"></div>
+      <h3>Follow author</h3>
+      <form id="follow-form" class="form-grid">
+        <label>Target pubkey <input id="follow-pubkey" type="text"></label>
+        <label>Drive key <input id="follow-drive-key" type="text"></label>
+        <div><button type="submit">Follow</button></div>
+      </form>
+      <h3>Subscriptions</h3>
+      <div id="subscriptions"></div>
+    </section>
+
+    <section class="panel card hidden" data-panel="interviews">
+      <div class="panel-head">
+        <h2>Interviews</h2>
+        <button type="button" class="secondary" id="refresh-interviews">Refresh</button>
+      </div>
+      <div id="interviews-message" class="message hidden"></div>
+      <h3>All sessions</h3>
+      <div id="interview-sessions"></div>
+      <h3>Selected session</h3>
+      <div id="interview-actions" class="form-grid">
+        <label>Session ID <input id="interview-session-id" type="text"></label>
+        <label class="full">Message <textarea id="interview-send-text" rows="3"></textarea></label>
+        <div class="full row-actions">
+          <button type="button" id="interview-send">Send</button>
+          <button type="button" class="secondary" id="interview-poll">Poll</button>
+          <button type="button" id="interview-grant">Grant consent</button>
+          <button type="button" class="danger" id="interview-deny">Deny consent</button>
+        </div>
+      </div>
+      <div id="interview-result"></div>
+      <h3>Transcript</h3>
+      <div id="interview-transcript"></div>
+      <h3>Open interview</h3>
+      <form id="interview-open-form" class="form-grid">
+        <label>Target pubkey <input id="interview-open-target" type="text"></label>
+        <div><button type="submit">Open interview</button></div>
+      </form>
+    </section>
+
+    <section class="panel card hidden" data-panel="premium">
+      <div class="panel-head">
+        <h2>Premium</h2>
+        <button type="button" class="secondary" id="refresh-premium">Refresh</button>
+      </div>
+      <div id="premium-message" class="message hidden"></div>
+      <div id="premium-status" class="summary"></div>
+      <h3>Connect Blind Peer</h3>
+      <form id="premium-form" class="form-grid">
+        <label class="full">Subscription token <input id="premium-token" type="password" autocomplete="off"></label>
+        <div><button type="submit">Connect Blind Peer</button></div>
+      </form>
+      <pre id="premium-result" class="hidden"></pre>
+    </section>
+
+    <section class="panel card hidden" data-panel="agent">
+      <div class="panel-head">
+        <h2>Agent</h2>
+        <button type="button" class="secondary" id="refresh-agent">Refresh</button>
+      </div>
+      <div id="agent-message" class="message hidden"></div>
+      <div id="agent-status" class="muted"></div>
+      <div id="agent-activity" class="activity hidden"></div>
+      <div id="agent-history" class="chat"></div>
+      <div class="agent-compose">
+        <textarea id="agent-input" rows="3" placeholder="Ask the agent to act through P2P Talent MCP tools"></textarea>
+        <div class="row-actions">
+          <button type="button" id="agent-send">Send</button>
+          <button type="button" class="danger" id="agent-stop" disabled>Stop</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+(function () {
+  var TOKEN_STORAGE_KEY = 'p2p-talent-dashboard-token';
+  var tokenInput = document.getElementById('token');
+  var authForm = document.getElementById('auth-form');
+  var loadButton = document.getElementById('load');
+  var clearButton = document.getElementById('clear');
+  var errorBox = document.getElementById('error');
+  var body = document.getElementById('dashboard-body');
+
+  var state = {
+    activeTab: 'status',
+    profile: null,
+    searches: [],
+    selectedSearchId: null,
+    selectedSessionId: null,
+    agentHistory: [],
+    agentStreaming: false,
+    agentAbort: null
+  };
+
+  function byId(id) { return document.getElementById(id); }
+  function makeElement(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function clearNode(node) { node.textContent = ''; }
+  function shorten(value) {
+    if (typeof value !== 'string') return '';
+    return value.length > 18 ? value.slice(0, 12) + '...' + value.slice(-4) : value;
+  }
+  function formatTime(value) {
+    if (typeof value !== 'number') return String(value);
+    try { return new Date(value).toLocaleString(); } catch (error) { return String(value); }
+  }
+  function emptyState(text) {
+    return makeElement('p', 'empty', text);
+  }
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.style.display = 'block';
+  }
+  function clearError() {
+    errorBox.style.display = 'none';
+    errorBox.textContent = '';
+  }
+  function readStoredToken() {
+    try { return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch (error) { return ''; }
+  }
+  function storeToken(token) {
+    try { window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token); } catch (error) {}
+  }
+  function forgetStoredToken() {
+    try { window.sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (error) {}
+  }
+  function setMessage(id, text, kind) {
+    var el = byId(id);
+    if (!el) return;
+    el.textContent = text ? String(text) : '';
+    el.className = 'message' + (text ? (kind === 'error' ? ' error' : (kind === 'success' ? ' success' : '')) : ' hidden');
+  }
+  function reportError(error, messageId) {
+    var message = error && error.message ? error.message : String(error);
+    if (error && error.status === 401) {
+      forgetStoredToken();
+      body.classList.add('hidden');
+      showError(message);
+      tokenInput.focus();
+      return;
+    }
+    if (messageId) setMessage(messageId, message, 'error');
+    else showError(message);
+  }
+  function api(path, options) {
+    options = options || {};
+    var headers = { Authorization: 'Bearer ' + tokenInput.value.trim() };
+    if (options.body) headers['Content-Type'] = 'application/json';
+    return fetch(path, {
+      method: options.method || 'GET',
+      headers: headers,
+      cache: 'no-store',
+      body: options.body
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        var data = null;
+        if (text) {
+          try { data = JSON.parse(text); } catch (error) { data = text; }
+        }
+        if (!response.ok) {
+          var detail = '';
+          if (data && typeof data === 'object') {
+            detail = data.error ? String(data.error) : '';
+            if (data.message) detail = (detail ? detail + ': ' : '') + String(data.message);
+            if (data.hint) detail = (detail ? detail + ' ' : '') + String(data.hint);
+          } else if (typeof data === 'string') {
+            detail = data;
+          }
+          var message;
+          if (response.status === 401) {
+            message = 'Invalid dashboard token. Paste the token from ~/.mcp-p2p-talent/dashboard.token.';
+          } else if (response.status === 503) {
+            message = 'Daemon unavailable: ' + (detail || ('HTTP ' + response.status));
+          } else {
+            message = detail || ('Request failed: HTTP ' + response.status);
+          }
+          var error = new Error(message);
+          error.status = response.status;
+          error.body = data;
+          throw error;
+        }
+        return data;
+      });
+    });
+  }
+  function apiTool(name, params) {
+    return api('/api/tool/' + encodeURIComponent(name), {
+      method: 'POST',
+      body: JSON.stringify(params || {})
+    });
+  }
+  function appendSummaryItem(container, label, value) {
+    var block = makeElement('div', 'summary-item');
+    block.appendChild(makeElement('div', 'summary-label', label));
+    block.appendChild(makeElement('div', 'summary-value', value));
+    container.appendChild(block);
+  }
+  function renderSummary(container, status) {
+    clearNode(container);
+    var data = status || {};
+    appendSummaryItem(container, 'Pubkey', data.pubkey || '-');
+    appendSummaryItem(container, 'Version', data.version || '-');
+    appendSummaryItem(container, 'Premium', data.premium ? 'yes' : 'no');
+    appendSummaryItem(container, 'Dashboard URL', data.dashboard_url || '-');
+    appendSummaryItem(container, 'Topics', data.topics ? String(data.topics.length) : '0');
+    appendSummaryItem(container, 'Peers', data.peers ? String(data.peers.length) : '0');
+  }
+
+  var loaders = {
+    status: loadStatus,
+    profile: loadProfile,
+    inbox: loadInbox,
+    search: loadSearch,
+    feed: loadFeedTab,
+    interviews: loadInterviews,
+    premium: loadPremium,
+    agent: loadAgent
+  };
+  function showTab(name) {
+    state.activeTab = name;
+    var tabs = document.querySelectorAll('.tab');
+    for (var i = 0; i < tabs.length; i++) {
+      var isActive = tabs[i].getAttribute('data-tab') === name;
+      if (isActive) tabs[i].classList.add('active'); else tabs[i].classList.remove('active');
+      tabs[i].setAttribute('aria-selected', isActive ? 'true' : 'false');
+    }
+    var panels = document.querySelectorAll('.panel');
+    for (var j = 0; j < panels.length; j++) {
+      var show = panels[j].getAttribute('data-panel') === name;
+      if (show) panels[j].classList.remove('hidden'); else panels[j].classList.add('hidden');
+    }
+    var loader = loaders[name];
+    if (loader) loader();
+  }
+
+  async function loadStatus() {
+    clearNode(byId('status-summary'));
+    try {
+      var status = await api('/api/status');
+      renderSummary(byId('status-summary'), status);
+      setMessage('status-message', '', 'info');
+    } catch (error) {
+      reportError(error, 'status-message');
+    }
+  }
+
+  function fillProfileForm(card) {
+    var profile = card && card.profile ? card.profile : {};
+    var rate = profile.rate || { amount: 0, currency: 'USD', unit: 'hour' };
+    byId('profile-name').value = profile.name || '';
+    byId('profile-role').value = profile.role_or_focus || '';
+    byId('profile-summary').value = profile.summary || '';
+    byId('profile-skills').value = (profile.skills || []).join(', ');
+    byId('profile-team-size').value = typeof profile.team_size === 'number' ? String(profile.team_size) : '';
+    byId('profile-rate-amount').value = typeof rate.amount === 'number' ? String(rate.amount) : '0';
+    byId('profile-rate-currency').value = rate.currency || 'USD';
+    byId('profile-rate-unit').value = rate.unit || 'hour';
+    byId('profile-work-format').value = (profile.work_format || []).join(', ');
+    byId('profile-entity-type').value = card && card.entity_type ? card.entity_type : 'individual';
+    byId('profile-status').value = card && card.status ? card.status : 'available';
+  }
+  function profileFormValues() {
+    function splitList(value) {
+      return value.split(',').map(function (item) { return item.trim(); }).filter(function (item) { return item.length > 0; });
+    }
+    return {
+      name: byId('profile-name').value.trim(),
+      role_or_focus: byId('profile-role').value.trim(),
+      summary: byId('profile-summary').value,
+      skills: splitList(byId('profile-skills').value),
+      team_size: parseInt(byId('profile-team-size').value, 10) || 0,
+      rate: {
+        amount: Number(byId('profile-rate-amount').value) || 0,
+        currency: byId('profile-rate-currency').value.trim() || 'USD',
+        unit: byId('profile-rate-unit').value
+      },
+      work_format: splitList(byId('profile-work-format').value),
+      entity_type: byId('profile-entity-type').value,
+      status: byId('profile-status').value
+    };
+  }
+  function renderProfile(profile) {
+    var view = byId('profile-view');
+    clearNode(view);
+    if (!profile || !profile.card) {
+      view.appendChild(emptyState('No published profile card yet.'));
+    } else {
+      var card = profile.card;
+      var grid = makeElement('div', 'summary');
+      appendSummaryItem(grid, 'Name', card.profile.name);
+      appendSummaryItem(grid, 'Role', card.profile.role_or_focus);
+      appendSummaryItem(grid, 'Status', card.status);
+      appendSummaryItem(grid, 'Tier', card.tier);
+      appendSummaryItem(grid, 'Entity', card.entity_type);
+      appendSummaryItem(grid, 'Skills', (card.profile.skills || []).join(', '));
+      view.appendChild(grid);
+      if (card.profile.summary) view.appendChild(makeElement('p', 'profile-summary', card.profile.summary));
+    }
+    var files = profile && profile.files ? profile.files : [];
+    var filesBlock = byId('portfolio-files');
+    clearNode(filesBlock);
+    filesBlock.appendChild(makeElement('div', 'summary-label', 'Portfolio files (' + files.length + ')'));
+    if (!files.length) {
+      filesBlock.appendChild(emptyState('No portfolio files.'));
+      return;
+    }
+    files.forEach(function (file) {
+      var row = makeElement('div', 'row');
+      var main = makeElement('div', 'row-main');
+      main.appendChild(makeElement('div', 'row-title', file.path));
+      main.appendChild(makeElement('div', 'row-sub', file.size + ' bytes' + (file.published_at ? ' - ' + formatTime(file.published_at) : '')));
+      row.appendChild(main);
+      var actions = makeElement('div', 'row-actions');
+      var editButton = makeElement('button', 'secondary', 'Edit');
+      editButton.type = 'button';
+      editButton.addEventListener('click', function () {
+        byId('portfolio-path').value = file.path || '';
+        byId('portfolio-encoding').value = file.encoding || 'utf8';
+        byId('portfolio-content').value = file.content || '';
+        byId('portfolio-file').value = '';
+        byId('portfolio-file-name').textContent = '';
+        byId('portfolio-path').focus();
+      });
+      actions.appendChild(editButton);
+      row.appendChild(actions);
+      filesBlock.appendChild(row);
+    });
+  }
+  async function loadProfile() {
+    clearNode(byId('profile-view'));
+    clearNode(byId('portfolio-files'));
+    try {
+      var profile = await apiTool('get_profile', { include_content: true });
+      state.profile = profile;
+      renderProfile(profile);
+      fillProfileForm(profile.card);
+    } catch (error) {
+      reportError(error, 'profile-message');
+    }
+  }
+
+  async function loadInbox() {
+    clearNode(byId('inbox'));
+    try {
+      var result = await api('/api/inbox');
+      var messages = result && result.messages ? result.messages : [];
+      if (!messages.length) {
+        byId('inbox').appendChild(emptyState('No Inbox messages.'));
+        return;
+      }
+      messages.forEach(function (message) {
+        var row = makeElement('div', 'row');
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', (message.type || 'message') + ' from ' + shorten(message.from_pubkey)));
+        main.appendChild(makeElement('div', 'row-sub', 'Received: ' + formatTime(message.received_at)));
+        main.appendChild(makeElement('pre', 'payload', JSON.stringify(message.payload, null, 2)));
+        row.appendChild(main);
+        var actions = makeElement('div', 'row-actions');
+        var replyButton = makeElement('button', 'secondary', 'Reply');
+        replyButton.type = 'button';
+        replyButton.addEventListener('click', function () {
+          byId('inbox-target').value = message.from_pubkey || '';
+          byId('inbox-type').value = 'message';
+          byId('inbox-text').value = '';
+          byId('inbox-reply-hint').textContent = 'Replying to ' + shorten(message.from_pubkey);
+          byId('inbox-text').focus();
+        });
+        actions.appendChild(replyButton);
+        row.appendChild(actions);
+        byId('inbox').appendChild(row);
+      });
+    } catch (error) {
+      reportError(error, 'inbox-message');
+    }
+  }
+
+  async function loadSearch() {
+    clearNode(byId('searches'));
+    try {
+      var result = await api('/api/search');
+      var searches = result && result.searches ? result.searches : [];
+      state.searches = searches;
+      if (!searches.length) {
+        byId('searches').appendChild(emptyState('No active searches.'));
+        state.selectedSearchId = null;
+        clearNode(byId('search-details'));
+        return;
+      }
+      var stillExists = searches.some(function (search) { return search.search_id === state.selectedSearchId; });
+      if (!state.selectedSearchId || !stillExists) state.selectedSearchId = searches[0].search_id;
+      searches.forEach(function (search) {
+        var row = makeElement('div', 'row');
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', search.search_id));
+        main.appendChild(makeElement('div', 'row-sub', 'Skills: ' + (search.skills || []).join(', ') + ' - entity: ' + (search.entity_type || 'any') + ' - demo: ' + (search.include_demo ? 'yes' : 'no')));
+        row.appendChild(main);
+        var actions = makeElement('div', 'row-actions');
+        var showButton = makeElement('button', 'secondary', state.selectedSearchId === search.search_id ? 'Selected' : 'Show');
+        showButton.type = 'button';
+        showButton.addEventListener('click', function () {
+          state.selectedSearchId = search.search_id;
+          loadSearch();
+        });
+        actions.appendChild(showButton);
+        var stopButton = makeElement('button', 'danger', 'Stop');
+        stopButton.type = 'button';
+        stopButton.addEventListener('click', async function () {
+          setMessage('search-message', '', 'info');
+          try {
+            await apiTool('search_stop', { search_id: search.search_id });
+            if (state.selectedSearchId === search.search_id) state.selectedSearchId = null;
+            setMessage('search-message', 'Search stopped: ' + search.search_id, 'success');
+            await loadSearch();
+          } catch (error) {
+            reportError(error, 'search-message');
+          }
+        });
+        actions.appendChild(stopButton);
+        row.appendChild(actions);
+        byId('searches').appendChild(row);
+      });
+      await loadSearchDetails(state.selectedSearchId);
+    } catch (error) {
+      reportError(error, 'search-message');
+    }
+  }
+  async function loadSearchDetails(searchId) {
+    clearNode(byId('search-details'));
+    if (!searchId) {
+      byId('search-details').appendChild(emptyState('No search selected.'));
+      return;
+    }
+    try {
+      var status = await api('/api/search/' + encodeURIComponent(searchId));
+      renderSearchDetails(status);
+    } catch (error) {
+      reportError(error, 'search-message');
+    }
+  }
+  function renderSearchDetails(status) {
+    var container = byId('search-details');
+    clearNode(container);
+    if (!status) return;
+    var head = makeElement('div', 'panel-head');
+    head.appendChild(makeElement('h3', '', 'Counters: ' + status.search_id));
+    var stopButton = makeElement('button', 'danger', 'Stop search');
+    stopButton.type = 'button';
+    stopButton.addEventListener('click', async function () {
+      setMessage('search-message', '', 'info');
+      try {
+        await apiTool('search_stop', { search_id: status.search_id });
+        state.selectedSearchId = null;
+        setMessage('search-message', 'Search stopped: ' + status.search_id, 'success');
+        await loadSearch();
+      } catch (error) {
+        reportError(error, 'search-message');
+      }
+    });
+    head.appendChild(stopButton);
+    container.appendChild(head);
+    var counters = status.counters || {};
+    var summary = makeElement('div', 'summary');
+    ['matched', 'new', 'premium', 'free', 'demo', 'stale'].forEach(function (key) {
+      appendSummaryItem(summary, key, counters[key] !== undefined ? String(counters[key]) : '0');
+    });
+    container.appendChild(summary);
+    var candidates = status.candidates || [];
+    if (!candidates.length) {
+      container.appendChild(emptyState('No matched candidates yet.'));
+      return;
+    }
+    candidates.forEach(function (candidate) {
+      var cardData = candidate.card || {};
+      var profile = cardData.profile || {};
+      var card = makeElement('div', 'candidate-card');
+      card.appendChild(makeElement('div', 'row-title', (profile.name || 'Candidate') + ' - ' + (profile.role_or_focus || '')));
+      card.appendChild(makeElement('div', 'row-sub', 'Tier: ' + candidate.tier + ' - score: ' + candidate.score + ' - freshness: ' + candidate.freshness + ' - pubkey: ' + candidate.pubkey));
+      card.appendChild(makeElement('div', 'row-sub', 'Drive key: ' + (cardData.drive_key || '-') + ' - status: ' + (cardData.status || '-') + ' - skills: ' + ((profile.skills || []).join(', '))));
+      if (profile.summary) card.appendChild(makeElement('p', 'profile-summary', profile.summary));
+      var resultBox = makeElement('pre', 'payload hidden', '');
+      var controls = makeElement('div', 'form-grid');
+      var pathsLabel = makeElement('label', '', 'Portfolio paths (comma separated)');
+      var pathsInput = makeElement('input');
+      pathsInput.type = 'text';
+      pathsInput.value = 'experience.json';
+      pathsLabel.appendChild(pathsInput);
+      controls.appendChild(pathsLabel);
+      var actionRow = makeElement('div', 'row-actions');
+      function showCandidateResult(text) {
+        resultBox.textContent = text;
+        resultBox.classList.remove('hidden');
+      }
+      function candidateError(error) {
+        if (error && error.status === 401) {
+          reportError(error, 'search-message');
+          return;
+        }
+        showCandidateResult('Error: ' + (error && error.message ? error.message : String(error)));
+      }
+      var fetchButton = makeElement('button', 'secondary', 'Fetch portfolio');
+      fetchButton.type = 'button';
+      fetchButton.addEventListener('click', async function () {
+        try {
+          var paths = pathsInput.value.split(',').map(function (item) { return item.trim(); }).filter(function (item) { return item.length > 0; });
+          var result = await apiTool('fetch_portfolio', { target_drive_key: cardData.drive_key, paths: paths });
+          showCandidateResult(JSON.stringify(result, null, 2));
+        } catch (error) { candidateError(error); }
+      });
+      actionRow.appendChild(fetchButton);
+      var followButton = makeElement('button', '', 'Follow');
+      followButton.type = 'button';
+      followButton.addEventListener('click', async function () {
+        try {
+          var result = await apiTool('follow_peer', { target_pubkey: candidate.pubkey, target_drive_key: cardData.drive_key });
+          showCandidateResult('Followed: ' + JSON.stringify(result, null, 2));
+        } catch (error) { candidateError(error); }
+      });
+      actionRow.appendChild(followButton);
+      var openButton = makeElement('button', 'secondary', 'Open interview');
+      openButton.type = 'button';
+      openButton.addEventListener('click', async function () {
+        try {
+          var result = await apiTool('interview_open', { target_pubkey: candidate.pubkey });
+          showCandidateResult('Interview opened: ' + JSON.stringify(result, null, 2));
+        } catch (error) { candidateError(error); }
+      });
+      actionRow.appendChild(openButton);
+      controls.appendChild(actionRow);
+      card.appendChild(controls);
+      card.appendChild(resultBox);
+      container.appendChild(card);
+    });
+  }
+
+  async function loadFeed() {
+    clearNode(byId('feed'));
+    try {
+      var sinceValue = byId('feed-since').value.trim();
+      var since = sinceValue === '' ? 0 : Number(sinceValue);
+      if (!isFinite(since)) throw new Error('Since must be a number.');
+      var result = await api('/api/feed?since=' + encodeURIComponent(String(since)));
+      var updates = result && result.updates ? result.updates : [];
+      if (!updates.length) {
+        byId('feed').appendChild(emptyState('No feed updates.'));
+        return;
+      }
+      updates.forEach(function (update) {
+        var row = makeElement('div', 'row');
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', update.path));
+        main.appendChild(makeElement('div', 'row-sub', formatTime(update.published_at) + ' - ' + shorten(update.pubkey)));
+        row.appendChild(main);
+        byId('feed').appendChild(row);
+      });
+    } catch (error) {
+      reportError(error, 'feed-message');
+    }
+  }
+  async function loadSubscriptions() {
+    clearNode(byId('subscriptions'));
+    try {
+      var result = await api('/api/subscriptions');
+      var subscriptions = result && result.subscriptions ? result.subscriptions : [];
+      if (!subscriptions.length) {
+        byId('subscriptions').appendChild(emptyState('No followed peers.'));
+        return;
+      }
+      subscriptions.forEach(function (subscription) {
+        var row = makeElement('div', 'row');
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', shorten(subscription.pubkey)));
+        main.appendChild(makeElement('div', 'row-sub', 'Pubkey: ' + subscription.pubkey));
+        main.appendChild(makeElement('div', 'row-sub', 'Drive key: ' + subscription.drive_key + ' - followed: ' + formatTime(subscription.followed_at)));
+        row.appendChild(main);
+        var actions = makeElement('div', 'row-actions');
+        var unfollowButton = makeElement('button', 'danger', 'Unfollow');
+        unfollowButton.type = 'button';
+        unfollowButton.addEventListener('click', async function () {
+          setMessage('feed-message', '', 'info');
+          try {
+            await apiTool('unfollow_peer', { target_pubkey: subscription.pubkey });
+            setMessage('feed-message', 'Unfollowed ' + shorten(subscription.pubkey) + '.', 'success');
+            await loadSubscriptions();
+          } catch (error) {
+            reportError(error, 'feed-message');
+          }
+        });
+        actions.appendChild(unfollowButton);
+        row.appendChild(actions);
+        byId('subscriptions').appendChild(row);
+      });
+    } catch (error) {
+      reportError(error, 'feed-message');
+    }
+  }
+  async function loadFeedTab() {
+    await Promise.all([loadFeed(), loadSubscriptions()]);
+  }
+
+  async function loadInterviews() {
+    clearNode(byId('interview-sessions'));
+    try {
+      var result = await api('/api/interviews/all');
+      var sessions = result && result.sessions ? result.sessions : [];
+      if (!sessions.length) {
+        byId('interview-sessions').appendChild(emptyState('No interview sessions.'));
+        clearNode(byId('interview-transcript'));
+        return;
+      }
+      sessions.forEach(function (session) {
+        var row = makeElement('div', 'row' + (session.state === 'pending_consent' ? ' pending' : ''));
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', session.session_id));
+        main.appendChild(makeElement('div', 'row-sub', 'Role: ' + session.role + ' - peer: ' + shorten(session.peer_pubkey) + ' - state: ' + session.state + ' - consent: ' + (session.consent ? 'yes' : 'no')));
+        row.appendChild(main);
+        var actions = makeElement('div', 'row-actions');
+        var viewButton = makeElement('button', 'secondary', state.selectedSessionId === session.session_id ? 'Selected' : 'View');
+        viewButton.type = 'button';
+        viewButton.addEventListener('click', function () {
+          state.selectedSessionId = session.session_id;
+          byId('interview-session-id').value = session.session_id;
+          loadInterviews();
+        });
+        actions.appendChild(viewButton);
+        row.appendChild(actions);
+        byId('interview-sessions').appendChild(row);
+      });
+      var selectedExists = sessions.some(function (session) { return session.session_id === state.selectedSessionId; });
+      if (!state.selectedSessionId || !selectedExists) {
+        state.selectedSessionId = sessions[0].session_id;
+        byId('interview-session-id').value = state.selectedSessionId;
+      }
+      await loadTranscript(state.selectedSessionId);
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  }
+  async function loadTranscript(sessionId) {
+    clearNode(byId('interview-transcript'));
+    try {
+      var result = await api('/api/interviews/' + encodeURIComponent(sessionId) + '/transcript');
+      var session = result && result.session ? result.session : null;
+      if (session) {
+        byId('interview-transcript').appendChild(makeElement('p', 'muted', 'Session ' + session.session_id + ' - state: ' + session.state + ' - consent: ' + (session.consent ? 'yes' : 'no')));
+      }
+      var messages = result && result.messages ? result.messages : [];
+      if (!messages.length) {
+        byId('interview-transcript').appendChild(emptyState('No messages yet.'));
+        return;
+      }
+      messages.forEach(function (entry) {
+        var row = makeElement('div', 'row');
+        var main = makeElement('div', 'row-main');
+        main.appendChild(makeElement('div', 'row-title', entry.direction === 'in' ? 'Incoming' : 'Outgoing'));
+        main.appendChild(makeElement('div', 'row-sub', formatTime(entry.ts * 1000)));
+        main.appendChild(makeElement('pre', 'payload', entry.text));
+        row.appendChild(main);
+        byId('interview-transcript').appendChild(row);
+      });
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  }
+  function interviewSessionId() {
+    var id = byId('interview-session-id').value.trim();
+    if (!id) throw new Error('Session ID is required.');
+    return id;
+  }
+  async function recordInterviewConsent(granted) {
+    setMessage('interviews-message', '', 'info');
+    try {
+      var sessionId = interviewSessionId();
+      var result = await apiTool('interview_record_consent', { session_id: sessionId, granted: granted });
+      setMessage('interviews-message', 'Consent recorded: state=' + result.state + ', consent=' + result.consent, 'success');
+      await loadInterviews();
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  }
+
+  async function loadPremium() {
+    clearNode(byId('premium-status'));
+    try {
+      var status = await api('/api/status');
+      appendSummaryItem(byId('premium-status'), 'Premium', status && status.premium ? 'yes' : 'no');
+      appendSummaryItem(byId('premium-status'), 'Pubkey', status && status.pubkey ? status.pubkey : '-');
+      appendSummaryItem(byId('premium-status'), 'Version', status && status.version ? status.version : '-');
+      setMessage('premium-message', '', 'info');
+    } catch (error) {
+      reportError(error, 'premium-message');
+    }
+  }
+
+  function setAgentActivity(text) {
+    var el = byId('agent-activity');
+    if (!text) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = text;
+    el.classList.remove('hidden');
+  }
+  function setAgentBusy(busy) {
+    byId('agent-send').disabled = busy;
+    byId('agent-stop').disabled = !busy;
+  }
+  function renderAgentHistory() {
+    var container = byId('agent-history');
+    clearNode(container);
+    if (!state.agentHistory.length) {
+      container.appendChild(emptyState('No agent messages yet.'));
+      return;
+    }
+    state.agentHistory.forEach(function (entry) {
+      var bubble = makeElement('div', 'chat-message ' + entry.role);
+      bubble.appendChild(makeElement('div', 'chat-role', entry.role));
+      bubble.appendChild(makeElement('div', 'chat-text', entry.content));
+      container.appendChild(bubble);
+    });
+  }
+  async function loadAgent() {
+    try {
+      var info = await api('/api/agent');
+      byId('agent-status').textContent = 'Agent: ' + info.url + ' - model: ' + info.model + ' - key configured: ' + (info.has_api_key ? 'yes' : 'no');
+      setMessage('agent-message', '', 'info');
+    } catch (error) {
+      byId('agent-status').textContent = '';
+      reportError(error, 'agent-message');
+    }
+    renderAgentHistory();
+  }
+  async function streamAgent(history, onText) {
+    var controller = new AbortController();
+    state.agentAbort = controller;
+    setAgentBusy(true);
+    var fullText = '';
+    var buffer = '';
+    var reader = null;
+    function applyEvent(rawEvent) {
+      var lines = rawEvent.split('\n');
+      var eventName = '';
+      var dataLines = [];
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].replace(/\r$/, '');
+        if (!line || line.charAt(0) === ':') continue;
+        if (line.indexOf('event:') === 0) eventName = line.slice(6).trim();
+        else if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).trim());
+      }
+      var data = dataLines.join('\n');
+      if (!data || data === '[DONE]') return;
+      var parsed = null;
+      try { parsed = JSON.parse(data); } catch (error) { return; }
+      if (parsed && Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+        var choice = parsed.choices[0] || {};
+        var delta = choice.delta || choice.message || {};
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          fullText += delta.content;
+          onText(fullText);
+        }
+        return;
+      }
+      var isToolEvent = eventName === 'hermes.tool.progress' || eventName.indexOf('tool') !== -1 ||
+        (parsed && (parsed.type === 'hermes.tool.progress' || parsed.event === 'hermes.tool.progress' || typeof parsed.tool === 'string'));
+      if (isToolEvent) {
+        var label = '';
+        if (parsed && typeof parsed.tool === 'string') label = parsed.tool;
+        else if (parsed && typeof parsed.name === 'string') label = parsed.name;
+        else label = JSON.stringify(parsed);
+        if (label.length > 240) label = label.slice(0, 240) + '...';
+        setAgentActivity('Tool activity: ' + label);
+      }
+    }
+    try {
+      var response = await fetch('/api/agent/chat', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + tokenInput.value.trim(),
+          'Content-Type': 'application/json'
+        },
+        cache: 'no-store',
+        body: JSON.stringify({ messages: history }),
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        var text = await response.text();
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (error) { data = null; }
+        var detail = '';
+        if (data && typeof data === 'object') {
+          detail = String(data.error || ('HTTP ' + response.status));
+          if (data.hint) detail += ' ' + String(data.hint);
+        } else {
+          detail = text || ('HTTP ' + response.status);
+        }
+        var requestError = new Error(detail);
+        requestError.status = response.status;
+        throw requestError;
+      }
+      var contentType = response.headers.get('content-type') || '';
+      if (contentType.indexOf('text/event-stream') === -1) {
+        var json = await response.json();
+        var fallbackText = '';
+        if (json && Array.isArray(json.choices) && json.choices[0]) {
+          var message = json.choices[0].message || json.choices[0].delta || {};
+          if (typeof message.content === 'string') fallbackText = message.content;
+        }
+        if (fallbackText) {
+          fullText = fallbackText;
+          onText(fullText);
+        }
+        return fullText;
+      }
+      reader = response.body.getReader();
+      var decoder = new TextDecoder();
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+        var separator = buffer.indexOf('\n\n');
+        while (separator !== -1) {
+          applyEvent(buffer.slice(0, separator));
+          buffer = buffer.slice(separator + 2);
+          separator = buffer.indexOf('\n\n');
+        }
+      }
+      buffer += decoder.decode();
+      buffer = buffer.replace(/\r\n/g, '\n');
+      if (buffer.trim()) applyEvent(buffer);
+      return fullText;
+    } finally {
+      if (reader) {
+        try { reader.cancel().catch(function () {}); } catch (error) {}
+      }
+    }
+  }
+
+  function loadDashboard() {
+    clearError();
+    var token = tokenInput.value.trim();
+    if (!token) {
+      showError('Enter the dashboard token from ~/.mcp-p2p-talent/dashboard.token.');
+      body.classList.add('hidden');
+      return Promise.resolve();
+    }
+    loadButton.disabled = true;
+    return api('/api/status').then(function (status) {
+      storeToken(token);
+      renderSummary(byId('status-summary'), status);
+      setMessage('status-message', '', 'info');
+      body.classList.remove('hidden');
+      showTab(state.activeTab || 'status');
+    }).catch(function (error) {
+      reportError(error);
+    }).then(function () {
+      loadButton.disabled = false;
+    }, function () {
+      loadButton.disabled = false;
+    });
+  }
+
+  authForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    loadDashboard();
+  });
+  clearButton.addEventListener('click', function () {
+    tokenInput.value = '';
+    forgetStoredToken();
+    body.classList.add('hidden');
+    clearError();
+    tokenInput.focus();
+  });
+
+  var tabButtons = document.querySelectorAll('.tab');
+  for (var t = 0; t < tabButtons.length; t++) {
+    (function (button) {
+      button.addEventListener('click', function () { showTab(button.getAttribute('data-tab')); });
+    })(tabButtons[t]);
+  }
+  byId('refresh-status').addEventListener('click', function () { loadStatus(); });
+  byId('refresh-profile').addEventListener('click', function () { loadProfile(); });
+  byId('refresh-inbox').addEventListener('click', function () { loadInbox(); });
+  byId('refresh-search').addEventListener('click', function () { loadSearch(); });
+  byId('refresh-feed').addEventListener('click', function () { loadFeedTab(); });
+  byId('load-feed').addEventListener('click', function () { loadFeed(); });
+  byId('refresh-interviews').addEventListener('click', function () { loadInterviews(); });
+  byId('refresh-premium').addEventListener('click', function () { loadPremium(); });
+  byId('refresh-agent').addEventListener('click', function () { loadAgent(); });
+
+  byId('improve-profile').addEventListener('click', function () {
+    showTab('agent');
+    byId('agent-input').value = 'Review my P2P Talent profile and portfolio, then propose concrete improvements to my profile fields and portfolio files using the P2P Talent MCP tools. Do not publish or change anything until I confirm.';
+    byId('agent-input').focus();
+  });
+
+  byId('profile-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('profile-message', '', 'info');
+    try {
+      var result = await apiTool('publish_card', { profile_data: profileFormValues() });
+      if (result && result.card) {
+        var nextProfile = state.profile || {};
+        nextProfile.card = result.card;
+        if (result.drive_key) nextProfile.drive_key = result.drive_key;
+        state.profile = nextProfile;
+        renderProfile(nextProfile);
+      }
+      setMessage('profile-message', 'Profile published.', 'success');
+      await loadProfile();
+    } catch (error) {
+      reportError(error, 'profile-message');
+    }
+  });
+  byId('portfolio-file').addEventListener('change', function () {
+    var file = this.files && this.files[0];
+    if (!file) {
+      byId('portfolio-file-name').textContent = '';
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var result = String(reader.result || '');
+      var comma = result.indexOf(',');
+      var base64 = comma >= 0 ? result.slice(comma + 1) : result;
+      byId('portfolio-content').value = base64;
+      byId('portfolio-encoding').value = 'base64';
+      byId('portfolio-file-name').textContent = 'Loaded ' + file.name + ' (base64)';
+    };
+    reader.readAsDataURL(file);
+  });
+  byId('portfolio-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('profile-message', '', 'info');
+    try {
+      var path = byId('portfolio-path').value.trim();
+      if (!path) throw new Error('File path is required.');
+      var result = await apiTool('sync_portfolio_drive', {
+        files: [{
+          path: path,
+          content: byId('portfolio-content').value,
+          encoding: byId('portfolio-encoding').value
+        }]
+      });
+      setMessage('profile-message', 'Portfolio updated: ' + (result && result.updated ? result.updated.join(', ') : path), 'success');
+      byId('portfolio-path').value = '';
+      byId('portfolio-content').value = '';
+      byId('portfolio-file').value = '';
+      byId('portfolio-file-name').textContent = '';
+      byId('portfolio-encoding').value = 'utf8';
+      await loadProfile();
+    } catch (error) {
+      reportError(error, 'profile-message');
+    }
+  });
+
+  byId('inbox-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('inbox-message', '', 'info');
+    try {
+      var target = byId('inbox-target').value.trim();
+      var text = byId('inbox-text').value;
+      if (!target) throw new Error('Target pubkey is required.');
+      if (!text) throw new Error('Message text is required.');
+      var type = byId('inbox-type').value.trim() || 'message';
+      var result = await api('/api/inbox/send', {
+        method: 'POST',
+        body: JSON.stringify({ target_pubkey: target, type: type, message: text })
+      });
+      setMessage('inbox-message', 'Message sent. Delivery result: delivered=' + (result && result.delivered ? 'true' : 'false'), 'success');
+      byId('inbox-text').value = '';
+      byId('inbox-reply-hint').textContent = '';
+      await loadInbox();
+    } catch (error) {
+      reportError(error, 'inbox-message');
+    }
+  });
+  byId('inbox-reset').addEventListener('click', function () {
+    byId('inbox-target').value = '';
+    byId('inbox-type').value = 'message';
+    byId('inbox-text').value = '';
+    byId('inbox-reply-hint').textContent = '';
+  });
+
+  byId('search-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('search-message', '', 'info');
+    try {
+      var skills = byId('search-skills').value.split(',').map(function (item) { return item.trim(); }).filter(function (item) { return item.length > 0; });
+      if (!skills.length) throw new Error('Enter at least one skill.');
+      var params = { skills: skills, include_demo: byId('search-include-demo').checked };
+      var entity = byId('search-entity').value;
+      if (entity) params.entity_type = entity;
+      var session = await apiTool('search_start', params);
+      state.selectedSearchId = session.search_id;
+      setMessage('search-message', 'Search started: ' + session.search_id, 'success');
+      byId('search-skills').value = '';
+      await loadSearch();
+    } catch (error) {
+      reportError(error, 'search-message');
+    }
+  });
+
+  byId('follow-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('feed-message', '', 'info');
+    try {
+      var target = byId('follow-pubkey').value.trim();
+      var driveKey = byId('follow-drive-key').value.trim();
+      if (!target || !driveKey) throw new Error('Target pubkey and drive key are required.');
+      var result = await apiTool('follow_peer', { target_pubkey: target, target_drive_key: driveKey });
+      setMessage('feed-message', 'Following ' + shorten(result && result.pubkey ? result.pubkey : target) + '.', 'success');
+      byId('follow-pubkey').value = '';
+      byId('follow-drive-key').value = '';
+      await loadSubscriptions();
+    } catch (error) {
+      reportError(error, 'feed-message');
+    }
+  });
+
+  byId('interview-open-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('interviews-message', '', 'info');
+    try {
+      var target = byId('interview-open-target').value.trim();
+      if (!target) throw new Error('Target pubkey is required.');
+      var opened = await apiTool('interview_open', { target_pubkey: target });
+      setMessage('interviews-message', 'Interview opened: ' + opened.session_id, 'success');
+      byId('interview-open-target').value = '';
+      state.selectedSessionId = opened.session_id;
+      byId('interview-session-id').value = opened.session_id;
+      await loadInterviews();
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  });
+  byId('interview-send').addEventListener('click', async function () {
+    setMessage('interviews-message', '', 'info');
+    try {
+      var sessionId = interviewSessionId();
+      var result = await apiTool('interview_send', { session_id: sessionId, message: byId('interview-send-text').value });
+      byId('interview-send-text').value = '';
+      setMessage('interviews-message', 'Sent: text="' + result.text + '" delivered=' + result.delivered + ' redacted=' + result.redacted + ' state=' + result.state, 'success');
+      await loadInterviews();
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  });
+  byId('interview-poll').addEventListener('click', async function () {
+    setMessage('interviews-message', '', 'info');
+    try {
+      var sessionId = interviewSessionId();
+      var result = await apiTool('interview_poll', { session_id: sessionId });
+      var container = byId('interview-result');
+      clearNode(container);
+      container.appendChild(makeElement('pre', 'payload', JSON.stringify(result, null, 2)));
+      setMessage('interviews-message', 'Polled: state=' + result.state + ', new messages=' + (result.new_messages ? result.new_messages.length : 0), 'success');
+      state.selectedSessionId = sessionId;
+      await loadInterviews();
+    } catch (error) {
+      reportError(error, 'interviews-message');
+    }
+  });
+  byId('interview-grant').addEventListener('click', function () { recordInterviewConsent(true); });
+  byId('interview-deny').addEventListener('click', function () { recordInterviewConsent(false); });
+
+  byId('premium-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    setMessage('premium-message', '', 'info');
+    try {
+      var result = await apiTool('connect_blind_peer', { subscription_token: byId('premium-token').value });
+      var resultBox = byId('premium-result');
+      resultBox.textContent = JSON.stringify(result, null, 2);
+      resultBox.classList.remove('hidden');
+      setMessage('premium-message', 'Blind Peer connected.', 'success');
+      byId('premium-token').value = '';
+      await loadPremium();
+    } catch (error) {
+      reportError(error, 'premium-message');
+    }
+  });
+
+  byId('agent-send').addEventListener('click', async function () {
+    var text = byId('agent-input').value;
+    if (state.agentStreaming || !text.trim()) return;
+    state.agentStreaming = true;
+    state.agentHistory.push({ role: 'user', content: text });
+    byId('agent-input').value = '';
+    setMessage('agent-message', '', 'info');
+    setAgentActivity('');
+    renderAgentHistory();
+    var bubble = makeElement('div', 'chat-message assistant streaming');
+    bubble.appendChild(makeElement('div', 'chat-role', 'assistant'));
+    var textNode = makeElement('div', 'chat-text', '');
+    bubble.appendChild(textNode);
+    byId('agent-history').appendChild(bubble);
+    var snapshot = state.agentHistory.map(function (entry) {
+      return { role: entry.role, content: entry.content };
+    });
+    try {
+      var resultText = await streamAgent(snapshot, function (fullText) {
+        textNode.textContent = fullText;
+      });
+      var finalText = resultText || textNode.textContent || '';
+      if (finalText) {
+        state.agentHistory.push({ role: 'assistant', content: finalText });
+      } else {
+        setMessage('agent-message', 'The agent returned an empty reply.', 'error');
+      }
+    } catch (error) {
+      var partial = textNode.textContent || '';
+      if (partial) state.agentHistory.push({ role: 'assistant', content: partial });
+      if (error && error.name === 'AbortError') {
+        setMessage('agent-message', 'Reply stopped.', 'info');
+      } else {
+        reportError(error, 'agent-message');
+      }
+    } finally {
+      state.agentStreaming = false;
+      state.agentAbort = null;
+      setAgentBusy(false);
+      renderAgentHistory();
+    }
+  });
+  byId('agent-stop').addEventListener('click', function () {
+    if (state.agentAbort) state.agentAbort.abort();
+  });
+
+  var storedToken = readStoredToken();
+  if (storedToken) {
+    tokenInput.value = storedToken;
+    loadDashboard();
+  } else {
+    tokenInput.focus();
+  }
+})();
+</script>
+</body>
+</html>`;
+
+// src/dashboard/server.ts
+var DASHBOARD_HOST = "127.0.0.1";
+var DASHBOARD_HELPER_METHODS = [
+  "search_list",
+  "inbox_send",
+  "interview_list",
+  "interview_transcript",
+  "interview_list_pending",
+  "subscription_list"
+];
+var DASHBOARD_ALLOWED_METHODS = /* @__PURE__ */ new Set([
+  ...TOOL_NAMES,
+  ...DASHBOARD_HELPER_METHODS
+]);
+var TOOL_NAME_SET = new Set(TOOL_NAMES);
+var MAX_BODY_BYTES = 64 * 1024;
+var MAX_CHAT_BODY_BYTES = 256 * 1024;
+var SYNC_PORTFOLIO_BODY_BYTES = 10 * 1024 * 1024;
+var TOOL_BODY_LIMITS = {
+  sync_portfolio_drive: SYNC_PORTFOLIO_BODY_BYTES
+};
+var MAX_CONVERSATION_MESSAGES = 100;
+var MAX_UPSTREAM_ERROR_CHARS = 1024;
+var AGENT_SYSTEM_INSTRUCTION = "You are the assistant embedded in the owner's P2P Talent node dashboard. The user is the node owner. Use the P2P Talent MCP tools for node actions, and ask the owner to confirm before publishing the profile card, syncing portfolio files, sending messages, following peers, or connecting a Blind Peer.";
+var AGENT_SETUP_HINT = "Enable the agent API Server (for Hermes Agent: API_SERVER_ENABLED=true, API_SERVER_KEY) and configure agent.url, agent.model, agent.api_key or MCP_P2P_TALENT_AGENT_URL, MCP_P2P_TALENT_AGENT_MODEL, MCP_P2P_TALENT_AGENT_API_KEY.";
+var DashboardHttpError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+    this.name = "DashboardHttpError";
+  }
+  status;
+};
+function sendJson(res, status, body) {
+  if (res.headersSent) return;
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+  });
+  res.end(JSON.stringify(body));
+}
+function sendHtml(res, status, html) {
+  if (res.headersSent) return;
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store"
+  });
+  res.end(html);
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function stripDashboardSecrets(value) {
+  if (Array.isArray(value)) return value.map(stripDashboardSecrets);
+  if (value && typeof value === "object") {
+    const result = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "encryption_key") continue;
+      result[key] = stripDashboardSecrets(item);
+    }
+    return result;
+  }
+  return value;
+}
+function isDaemonUnavailable(error) {
+  if (error instanceof DaemonUnavailableError) return true;
+  if (error && typeof error === "object" && error.code === "DAEMON_UNAVAILABLE") {
+    return true;
+  }
+  return error instanceof Error && /daemon unavailable/i.test(error.message);
+}
+function isAuthorized(req, tokenStore) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const provided = Buffer.from(header.slice("Bearer ".length).trim(), "utf8");
+  const expected = Buffer.from(tokenStore.ensure(), "utf8");
+  return provided.length === expected.length && crypto11.timingSafeEqual(provided, expected);
+}
+function readJsonBody(req, limit = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    function cleanup() {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+    }
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    }
+    function onData(chunk) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+      size += buffer.byteLength;
+      if (size > limit) {
+        fail(new DashboardHttpError(413, "request body too large"));
+        req.resume();
+        return;
+      }
+      chunks.push(buffer);
+    }
+    function onEnd() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (size === 0) {
+        resolve({});
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        reject(new DashboardHttpError(400, "invalid JSON body"));
+        return;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        reject(new DashboardHttpError(400, "JSON body must be an object"));
+        return;
+      }
+      resolve(parsed);
+    }
+    function onError(error) {
+      fail(error);
+    }
+    function onAborted() {
+      fail(new DashboardHttpError(400, "request aborted"));
+    }
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+  });
+}
+function parseSince(value) {
+  if (value === null || value.trim() === "") return 0;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) throw new DashboardHttpError(400, "since must be a number");
+  return parsed;
+}
+function parseChatMessages(body) {
+  const raw = body.messages;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new DashboardHttpError(400, "messages must be a non-empty array");
+  }
+  if (raw.length > MAX_CONVERSATION_MESSAGES) {
+    throw new DashboardHttpError(
+      400,
+      `messages must contain at most ${MAX_CONVERSATION_MESSAGES} entries`
+    );
+  }
+  return raw.map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new DashboardHttpError(400, `messages[${index}] must be an object`);
+    }
+    const entry = item;
+    if (entry.role !== "user" && entry.role !== "assistant") {
+      throw new DashboardHttpError(400, `messages[${index}].role must be user or assistant`);
+    }
+    if (typeof entry.content !== "string") {
+      throw new DashboardHttpError(400, `messages[${index}].content must be a string`);
+    }
+    return { role: entry.role, content: entry.content };
+  });
+}
+function chatCompletionsUrl(agentUrl) {
+  return `${agentUrl.replace(/\/+$/, "")}/chat/completions`;
+}
+function upstreamErrorBody(error) {
+  return {
+    error: error.slice(0, MAX_UPSTREAM_ERROR_CHARS) || "agent request failed",
+    hint: AGENT_SETUP_HINT
+  };
+}
+async function readLimitedText(response, maxBytes) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(Buffer.from(slice));
+      total += slice.byteLength;
+      if (slice.byteLength < value.byteLength) break;
+    }
+  } catch {
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+    }
+  }
+  return Buffer.concat(chunks).toString("utf8").slice(0, MAX_UPSTREAM_ERROR_CHARS);
+}
+function waitForDrainOrClose(res) {
+  return new Promise((resolve) => {
+    const done = () => {
+      res.off("drain", done);
+      res.off("close", done);
+      res.off("error", done);
+      resolve();
+    };
+    res.once("drain", done);
+    res.once("close", done);
+    res.once("error", done);
+  });
+}
+async function handleAgentChat(req, res, context) {
+  let messages;
+  let agent;
+  try {
+    const body = await readJsonBody(req, MAX_CHAT_BODY_BYTES);
+    messages = parseChatMessages(body);
+    agent = resolveAgentConfig({ home: context.home, env: context.env });
+  } catch (error) {
+    const status = error instanceof DashboardHttpError ? error.status : 400;
+    sendJson(res, status, { error: errorMessage(error) });
+    return;
+  }
+  const controller = new AbortController();
+  const abortOnClientClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.once("close", abortOnClientClose);
+  req.once("aborted", abortOnClientClose);
+  const detach = () => {
+    res.off("close", abortOnClientClose);
+    req.off("aborted", abortOnClientClose);
+  };
+  let upstream;
+  try {
+    const headers = {
+      "content-type": "application/json",
+      accept: "text/event-stream, application/json"
+    };
+    if (agent.api_key !== void 0) headers.authorization = `Bearer ${agent.api_key}`;
+    upstream = await fetch(chatCompletionsUrl(agent.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: agent.model,
+        stream: true,
+        messages: [{ role: "system", content: AGENT_SYSTEM_INSTRUCTION }, ...messages]
+      }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    detach();
+    if (controller.signal.aborted || res.destroyed) return;
+    sendJson(res, 502, upstreamErrorBody(errorMessage(error)));
+    return;
+  }
+  if (controller.signal.aborted || res.destroyed) {
+    detach();
+    try {
+      await upstream.body?.cancel();
+    } catch {
+    }
+    return;
+  }
+  if (!upstream.ok) {
+    const detail = (await readLimitedText(upstream, MAX_UPSTREAM_ERROR_CHARS).catch(() => "")).trim();
+    detach();
+    if (controller.signal.aborted || res.destroyed) return;
+    const message = detail ? `agent returned HTTP ${upstream.status}: ${detail}` : `agent returned HTTP ${upstream.status}`;
+    sendJson(res, 502, upstreamErrorBody(message));
+    return;
+  }
+  const contentType = upstream.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/event-stream")) {
+    try {
+      const text = await upstream.text();
+      const parsed = text ? JSON.parse(text) : null;
+      detach();
+      if (controller.signal.aborted || res.destroyed) return;
+      sendJson(res, 200, parsed);
+    } catch (error) {
+      detach();
+      if (controller.signal.aborted || res.destroyed) return;
+      sendJson(res, 502, upstreamErrorBody(errorMessage(error)));
+    }
+    return;
+  }
+  if (!upstream.body) {
+    detach();
+    sendJson(res, 502, upstreamErrorBody("agent returned an empty stream"));
+    return;
+  }
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store",
+    "x-accel-buffering": "no"
+  });
+  const reader = upstream.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (controller.signal.aborted || res.destroyed) break;
+      if (!res.write(value)) await waitForDrainOrClose(res);
+      if (controller.signal.aborted || res.destroyed) break;
+    }
+  } catch {
+  } finally {
+    detach();
+    try {
+      await reader.cancel();
+    } catch {
+    }
+    if (!res.writableEnded) res.end();
+  }
+}
+async function handleRequest(req, res, context) {
+  const { tokenStore, invoke, home, env } = context;
+  const method = req.method ?? "GET";
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const pathname = url.pathname;
+  if (method === "GET" && pathname === "/") {
+    sendHtml(res, 200, DASHBOARD_HTML);
+    return;
+  }
+  if (method === "GET" && pathname === "/favicon.ico") {
+    if (!res.headersSent) {
+      res.writeHead(204, { "cache-control": "no-store" });
+      res.end();
+    }
+    return;
+  }
+  if (!isAuthorized(req, tokenStore)) {
+    sendJson(res, 401, { error: "unauthorized" });
+    return;
+  }
+  const respond = async (run) => {
+    try {
+      const data = await run();
+      sendJson(res, 200, data);
+    } catch (error) {
+      if (isDaemonUnavailable(error)) {
+        sendJson(res, 503, { error: "daemon unavailable", message: errorMessage(error) });
+      } else if (error instanceof DashboardHttpError) {
+        sendJson(res, error.status, { error: error.message });
+      } else {
+        sendJson(res, 500, { error: errorMessage(error) });
+      }
+    }
+  };
+  if (method === "GET") {
+    if (pathname === "/api/status") {
+      await respond(() => invoke("node_status"));
+      return;
+    }
+    if (pathname === "/api/profile") {
+      await respond(() => invoke("get_profile", {}));
+      return;
+    }
+    if (pathname === "/api/inbox") {
+      let since;
+      try {
+        since = parseSince(url.searchParams.get("since"));
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) });
+        return;
+      }
+      await respond(() => invoke("inbox_get", { since_timestamp: since }));
+      return;
+    }
+    if (pathname === "/api/interviews") {
+      await respond(() => invoke("interview_list_pending", {}));
+      return;
+    }
+    if (pathname === "/api/interviews/all") {
+      await respond(() => invoke("interview_list", {}));
+      return;
+    }
+    const transcriptMatch = /^\/api\/interviews\/([^/]+)\/transcript$/.exec(pathname);
+    if (transcriptMatch) {
+      let sessionId;
+      try {
+        sessionId = decodeURIComponent(transcriptMatch[1] ?? "");
+      } catch {
+        sendJson(res, 400, { error: "invalid session id" });
+        return;
+      }
+      if (!sessionId) {
+        sendJson(res, 400, { error: "session_id is required" });
+        return;
+      }
+      await respond(() => invoke("interview_transcript", { session_id: sessionId }));
+      return;
+    }
+    if (pathname === "/api/subscriptions") {
+      await respond(() => invoke("subscription_list", {}));
+      return;
+    }
+    if (pathname === "/api/agent") {
+      try {
+        const agent = resolveAgentConfig({ home, env });
+        sendJson(res, 200, {
+          url: agent.url,
+          model: agent.model,
+          has_api_key: agent.api_key !== void 0
+        });
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) });
+      }
+      return;
+    }
+    if (pathname === "/api/search") {
+      await respond(() => invoke("search_list"));
+      return;
+    }
+    if (pathname.startsWith("/api/search/")) {
+      const searchId = decodeURIComponent(pathname.slice("/api/search/".length));
+      if (!searchId) {
+        sendJson(res, 400, { error: "search_id is required" });
+        return;
+      }
+      await respond(() => invoke("search_status", { search_id: searchId }));
+      return;
+    }
+    if (pathname === "/api/feed") {
+      let since;
+      try {
+        since = parseSince(url.searchParams.get("since"));
+      } catch (error) {
+        sendJson(res, 400, { error: errorMessage(error) });
+        return;
+      }
+      await respond(() => invoke("get_feed_updates", { since_timestamp: since }));
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+    return;
+  }
+  if (method === "POST") {
+    if (pathname === "/api/agent/chat") {
+      await handleAgentChat(req, res, { home, env });
+      return;
+    }
+    if (pathname.startsWith("/api/tool/")) {
+      let name;
+      try {
+        name = decodeURIComponent(pathname.slice("/api/tool/".length));
+      } catch {
+        sendJson(res, 400, { error: "invalid tool name" });
+        return;
+      }
+      if (!TOOL_NAME_SET.has(name)) {
+        sendJson(res, 403, { error: `method not allowed in the dashboard: ${name}` });
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, TOOL_BODY_LIMITS[name] ?? MAX_BODY_BYTES);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      await respond(() => invoke(name, body));
+      return;
+    }
+    if (pathname === "/api/inbox/send") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      const target = body.target_pubkey;
+      if (typeof target !== "string" || !/^[0-9a-f]{64}$/.test(target)) {
+        sendJson(res, 400, { error: "target_pubkey must be a 64-char hex public key" });
+        return;
+      }
+      let type;
+      if (body.type !== void 0) {
+        if (typeof body.type !== "string" || body.type.length === 0) {
+          sendJson(res, 400, { error: "type must be a non-empty string" });
+          return;
+        }
+        type = body.type;
+      }
+      let payload = {};
+      if (body.payload !== void 0) {
+        if (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)) {
+          sendJson(res, 400, { error: "payload must be an object" });
+          return;
+        }
+        payload = { ...body.payload };
+      }
+      if (body.message !== void 0) {
+        if (typeof body.message !== "string") {
+          sendJson(res, 400, { error: "message must be a string" });
+          return;
+        }
+        payload = { ...payload, message: body.message };
+      }
+      const params = { target_pubkey: target, payload };
+      if (type !== void 0) params.type = type;
+      await respond(() => invoke("inbox_send", params));
+      return;
+    }
+    if (pathname === "/api/consent") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      const sessionId = body.session_id;
+      const granted = body.granted;
+      if (typeof sessionId !== "string" || sessionId.length === 0 || typeof granted !== "boolean") {
+        sendJson(res, 400, { error: "session_id (string) and granted (boolean) are required" });
+        return;
+      }
+      await respond(
+        () => invoke("interview_record_consent", { session_id: sessionId, granted })
+      );
+      return;
+    }
+    if (pathname === "/api/search/stop") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        const status = error instanceof DashboardHttpError ? error.status : 400;
+        sendJson(res, status, { error: errorMessage(error) });
+        return;
+      }
+      const searchId = body.search_id;
+      if (typeof searchId !== "string" || searchId.length === 0) {
+        sendJson(res, 400, { error: "search_id (string) is required" });
+        return;
+      }
+      await respond(() => invoke("search_stop", { search_id: searchId }));
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+    return;
+  }
+  sendJson(res, 405, { error: "method not allowed" });
+}
+async function startDashboardServer(options) {
+  const host = validateDashboardHost(options.host ?? DASHBOARD_HOST, "dashboard.host");
+  const tokenStore = options.tokenStore ?? new DashboardTokenStore(dashboardTokenPath(options.home));
+  tokenStore.ensure();
+  const port = validateDashboardPort(options.port ?? 0, "dashboard.port");
+  const invoke = async (method, params) => {
+    if (!DASHBOARD_ALLOWED_METHODS.has(method)) {
+      throw new DashboardHttpError(403, `method not allowed in the dashboard: ${method}`);
+    }
+    return stripDashboardSecrets(await options.dispatch(method, params));
+  };
+  const env = options.env ?? process.env;
+  const server = http2.createServer((req, res) => {
+    void handleRequest(req, res, { tokenStore, invoke, home: options.home, env }).catch(
+      (error) => {
+        sendJson(res, 500, { error: errorMessage(error) });
+      }
+    );
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  return {
+    url: `http://${host}:${address.port}`,
+    port: address.port,
+    tokenPath: tokenStore.tokenPath,
+    close: () => new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    })
+  };
+}
+
+// src/daemon-config.ts
+import os9 from "node:os";
+function validateDaemonSocket(value, field) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${field} must be a non-empty string`);
+  }
+  return value;
+}
+function configuredDaemonSocket(home) {
+  const config = readConfig(home);
+  if (config.daemon === void 0) return void 0;
+  if (!isRecord(config.daemon)) throw new Error("daemon must be an object in config.json");
+  if (config.daemon.socket === void 0) return void 0;
+  return validateDaemonSocket(config.daemon.socket, "daemon.socket");
+}
+function resolveDaemonSocketPath(options = {}) {
+  const home = options.home ?? os9.homedir();
+  const env = options.env ?? process.env;
+  const configured = configuredDaemonSocket(home);
+  const override = env[DAEMON_SOCKET_ENV];
+  if (override !== void 0) return validateDaemonSocket(override, DAEMON_SOCKET_ENV);
+  return configured ?? daemonSocketPath(home);
+}
+
 // src/daemon/status.ts
 function buildNodeStatus(input) {
   return {
@@ -4933,7 +6297,7 @@ var Daemon = class {
   subscriptionService;
   demoRequested = false;
   constructor(options = {}) {
-    this.home = options.home ?? os9.homedir();
+    this.home = options.home ?? os10.homedir();
     this.explicitSocketPath = options.socketPath;
     this.socketPath = options.socketPath ?? daemonSocketPath(this.home);
     this.version = options.version ?? VERSION;
@@ -4981,7 +6345,8 @@ var Daemon = class {
         dispatch: (method, params) => rpc.invoke(method, params),
         tokenStore: this.dashboardToken,
         host: dashboardConfig.host,
-        port: dashboardConfig.port
+        port: dashboardConfig.port,
+        env: this.env
       });
       this.dashboardUrl = dashboardConfig.url ?? this.dashboard.url;
     } catch (error) {
@@ -5146,6 +6511,9 @@ var Daemon = class {
     rpc.handle("interview_poll", (params) => this.handleInterviewPoll(params));
     rpc.handle("interview_record_consent", (params) => this.handleInterviewRecordConsent(params));
     rpc.handle("interview_list_pending", () => this.handleInterviewListPending());
+    rpc.handle("interview_list", () => this.handleInterviewList());
+    rpc.handle("interview_transcript", (params) => this.handleInterviewTranscript(params));
+    rpc.handle("subscription_list", () => this.handleSubscriptionList());
     rpc.handle("connect_blind_peer", (params) => this.handleConnectBlindPeer(params));
     rpc.handle("fetch_portfolio", (params) => this.handleFetchPortfolio(params));
     rpc.handle("follow_peer", (params) => this.handleFollowPeer(params));
@@ -5446,6 +6814,28 @@ var Daemon = class {
   }
   handleInterviewListPending() {
     return { sessions: this.interviewService.listPendingConsent() };
+  }
+  handleInterviewList() {
+    return { sessions: this.interviewService.listSessions() };
+  }
+  handleInterviewTranscript(params) {
+    const input = params;
+    if (typeof input?.session_id !== "string" || input.session_id.length === 0) {
+      throw new Error("session_id is required");
+    }
+    const session = this.interviewService.getSession(input.session_id);
+    const messages = this.interviewService.getTranscript(input.session_id);
+    return { session, messages };
+  }
+  handleSubscriptionList() {
+    const rows = this.db.prepare("SELECT pubkey, drive_key, followed_at FROM subscriptions ORDER BY followed_at ASC").all();
+    return {
+      subscriptions: rows.map((row) => ({
+        pubkey: row.pubkey,
+        drive_key: row.drive_key,
+        followed_at: row.followed_at
+      }))
+    };
   }
   async handleSearchStart(params) {
     const input = toolInputSchema("search_start").parse(params);
@@ -5893,6 +7283,9 @@ async function startDaemon(options = {}) {
   return { daemon, stop: () => daemon.stop() };
 }
 export {
+  AGENT_API_KEY_ENV,
+  AGENT_MODEL_ENV,
+  AGENT_URL_ENV,
   ANNOUNCE_REFRESH_MS,
   APP_NAME,
   APP_PROTOCOL,

@@ -45,7 +45,7 @@ The command prints the Node.js binary running the CLI and the absolute path of t
 
 ### Configuration parameters
 
-Each parameter is resolved per field from environment variables, then the matching `config.json` section, then built-in defaults, in that order of precedence. The `mcp` fields configure the `p2p-talent-bridge` entry printed by `mcp-p2p-talent mcp-config`; the `dashboard` fields configure the embedded browser dashboard served by the daemon; the `daemon` field points the daemon, CLI commands and `p2p-talent-bridge` at the local daemon socket.
+Each parameter is resolved per field from environment variables, then the matching `config.json` section, then built-in defaults, in that order of precedence. The `mcp` fields configure the `p2p-talent-bridge` entry printed by `mcp-p2p-talent mcp-config`; the `dashboard` fields configure the embedded browser dashboard served by the daemon; the `agent` fields configure the dashboard agent chat; the `daemon` field points the daemon, CLI commands and `p2p-talent-bridge` at the local daemon socket.
 
 Changeable parameters:
 
@@ -57,6 +57,9 @@ Changeable parameters:
 | Dashboard host | `dashboard.host` | `MCP_P2P_TALENT_DASHBOARD_HOST` | `--dashboard-host <host>` | `127.0.0.1` |
 | Dashboard port | `dashboard.port` | `MCP_P2P_TALENT_DASHBOARD_PORT` | `--dashboard-port <port>` | `0` (ephemeral port) |
 | Dashboard URL | `dashboard.url` | `MCP_P2P_TALENT_DASHBOARD_URL` | `--dashboard-url <url>` | not set (reports the bound endpoint URL) |
+| Agent chat URL | `agent.url` | `MCP_P2P_TALENT_AGENT_URL` | none | `http://127.0.0.1:8642/v1` |
+| Agent chat model | `agent.model` | `MCP_P2P_TALENT_AGENT_MODEL` | none | `hermes-agent` |
+| Agent chat key | `agent.api_key` | `MCP_P2P_TALENT_AGENT_API_KEY` | none | not set (no `Authorization` header) |
 | Daemon socket | `daemon.socket` | `MCP_P2P_TALENT_DAEMON_SOCKET` | `--daemon-socket <path>` | `~/.mcp-p2p-talent/daemon.sock` (Windows named pipe) |
 
 - Overriding `args` replaces the whole list, so include the bridge path that your command needs; an explicit empty `args` array is preserved.
@@ -65,6 +68,7 @@ Changeable parameters:
 - Dashboard host and URL must be non-empty strings; the port must be an integer between `0` and `65535`. Dashboard environment values are plain strings (unlike JSON `mcp` values) and override the `config.json` value on daemon startup; malformed values fail with an error naming the field or variable.
 - Binding the dashboard to a non-loopback host (for example `0.0.0.0`) is an explicit opt-in; the bearer token stays required on every route for every interface.
 - `daemon.socket` must be a non-empty string; it is the local socket path used by the daemon, CLI commands and `p2p-talent-bridge`. `MCP_P2P_TALENT_DAEMON_SOCKET` overrides `daemon.socket` for the process resolving it (daemon startup, CLI, bridge). Malformed values fail with an error naming `daemon.socket` or `MCP_P2P_TALENT_DAEMON_SOCKET`.
+- Agent chat settings are resolved per dashboard request from the environment, then `agent.url`, `agent.model`, `agent.api_key` in `config.json`, then the defaults above. `agent.url` must be a valid `http` or `https` URL and `agent.model` / `agent.api_key` must be non-empty strings when present; malformed settings return an explicit error naming the field or variable without affecting the daemon or other dashboard screens. The API key stays on the dashboard server and is sent only to the configured agent endpoint; the browser receives only whether a key is configured. Prefer `MCP_P2P_TALENT_AGENT_API_KEY` over storing the key in `config.json`.
 
 Example `config.json`:
 
@@ -220,7 +224,7 @@ The view commands (`status`, `profile show`, `inbox list`, `search status`, `fee
 
 `keys/keystore.json` keeps the node identity and portfolio encryption key encrypted with XChaCha20-Poly1305 under a random master key. The master key is wrapped by `systemd-creds` (Linux) or the OS keyring, with an Argon2id passphrase wrapper fallback; `unlock` caches it in `$XDG_RUNTIME_DIR` for the daemon. Sensitive `state.sqlite` values (Premium credential, subscription token, cached drive keys) are encrypted too.
 
-`config.json` keys: `bootstrap` (ordered list, project servers first and public fallback last), `issuer_pubkeys` (trusted Premium credential issuers), `registry_pubkeys`, `billing_url`, `mcp` (optional `command`, `args`, `env` for the `p2p-talent-bridge` entry printed by `mcp-config`), `dashboard` (optional `host`, `port`, `url` for the embedded dashboard), `daemon` (optional `socket` path used by the daemon, CLI and bridge).
+`config.json` keys: `bootstrap` (ordered list, project servers first and public fallback last), `issuer_pubkeys` (trusted Premium credential issuers), `registry_pubkeys`, `billing_url`, `mcp` (optional `command`, `args`, `env` for the `p2p-talent-bridge` entry printed by `mcp-config`), `dashboard` (optional `host`, `port`, `url` for the embedded dashboard), `agent` (optional `url`, `model`, `api_key` for the dashboard agent chat), `daemon` (optional `socket` path used by the daemon, CLI and bridge).
 
 ## MCP tools (`p2p-talent-bridge`)
 
@@ -233,9 +237,40 @@ The daemon embeds a browser dashboard:
 - URL and binding: the dashboard binds `127.0.0.1` by default. `dashboard.host` (or `MCP_P2P_TALENT_DASHBOARD_HOST`) selects the bind address; a non-loopback address such as `0.0.0.0` is honored only when configured explicitly. `dashboard.port` (or `MCP_P2P_TALENT_DASHBOARD_PORT`) sets the port, otherwise an ephemeral port is chosen. `dashboard.url` (or `MCP_P2P_TALENT_DASHBOARD_URL`) sets the advertised URL. `mcp-p2p-talent status` (also `dashboard_url` in `node_status`) reports `dashboard.url` when set, otherwise the bound endpoint URL.
 - VPS access: run `mcp-p2p-talent install --dashboard-host 0.0.0.0 --dashboard-port 8123 --dashboard-url http://<vps-ip>:8123`, open the reported URL, and paste the token from `~/.mcp-p2p-talent/dashboard.token`.
 - Token: `~/.mcp-p2p-talent/dashboard.token` (32 random bytes hex, mode `0600`). It is created on daemon start and regenerated when the file is deleted. Paste it into the dashboard page; the static page shell at `/` contains no node data and can be opened in a browser without a token, while every API request on every interface must carry `Authorization: Bearer <token>`. Missing or wrong tokens receive `401` with no node data. After a successful load the page keeps the token in the tab's `sessionStorage` so reloading the page stays signed in without pasting it again; `Clear` removes it, a `401` (for example after token rotation) clears it automatically, no cookies are used, and a new tab asks for the token again.
-- Views: profile, Inbox messages, pending interview consents, active searches with counters, and feed updates, all read through the daemon's RPC layer (the same handlers that serve the local socket).
-- Actions: grant or deny consent for a pending interview and stop an active search. All other mutations (publishing cards, sending interview messages, following peers) are rejected.
-- Security notes: the default listener binds `127.0.0.1` only, never uses cookies, and no private keys, keystore contents, passphrases or premium credential secrets are sent to the browser. When you opt into a non-loopback bind, the dashboard is reachable over plain HTTP with a bearer token: put it behind a firewall and an HTTPS reverse proxy and keep the token file private.
+- Screens: tabs Status (`node_status`), Profile (card and portfolio via `get_profile`), Inbox (`inbox_get`), Search (active searches, counters and all matched candidates from `search_status.candidates`), Feed (`get_feed_updates` and followed peers from `subscription_list`), Interviews (all sessions and read-only transcripts from `interview_list` and `interview_transcript`), Premium, and Agent chat. Every screen and action goes through the daemon's RPC layer (the same handlers that serve the local socket); the dashboard never reads node data files or keys directly.
+- Actions: all 17 MCP tools plus Inbox sending are available from the UI: edit and publish the profile card (`publish_card`), add or replace portfolio files including base64 uploads (`sync_portfolio_drive`), start, inspect and stop searches (`search_start`, `search_status`, `search_stop`), fetch a candidate portfolio (`fetch_portfolio`), follow and unfollow peers (`follow_peer`, `unfollow_peer`), open, send and poll interviews and record consent (`interview_open`, `interview_send`, `interview_poll`, `interview_record_consent`), send or reply to Inbox messages (`inbox_send`), and connect a Blind Peer (`connect_blind_peer`). Allowed RPC methods are exactly the 17 MCP tools plus `search_list`, `inbox_send`, `interview_list`, `interview_transcript`, `interview_list_pending`, and `subscription_list`; any other method is rejected as forbidden.
+- Profile assistance: "Improve with agent" switches to the Agent tab with a prefilled profile-review request and never publishes automatically; publishing the card and saving portfolio files require explicit actions. Inbox replies prefill the sender as target, and daemon validation or delivery errors are shown in the screen.
+- Agent chat: streams replies from the OpenAI-compatible agent API configured by `agent.*`, keeps conversation history in the page, shows tool-progress activity separately from assistant text, and Stop aborts the running reply and cancels the upstream request. If the agent endpoint is unreachable or misconfigured, the Agent tab shows an error with setup hints while every other screen keeps working.
+- Security notes: the default listener binds `127.0.0.1` only, never uses cookies, and no private keys, keystore contents, passphrases, subscription encryption keys, premium credential secrets or the agent API key are sent to the browser (the browser only sees whether an agent key is configured). When you opt into a non-loopback bind, anyone holding the dashboard token can view node data, invoke every action above, and use the agent chat (which can act through the MCP tools and spend agent capacity): put the dashboard behind a firewall and an HTTPS reverse proxy and keep `~/.mcp-p2p-talent/dashboard.token` private.
+
+### Agent chat setup (Hermes Agent API Server)
+
+The Agent tab proxies chat to an OpenAI-compatible agent endpoint `POST {agent.url}/chat/completions` with a built-in instruction to use the P2P Talent MCP tools, streaming replies and optional Bearer authentication. Defaults target the Hermes Agent API Server:
+
+- Agent URL: `http://127.0.0.1:8642/v1` (`agent.url` / `MCP_P2P_TALENT_AGENT_URL`)
+- Agent model: `hermes-agent` (`agent.model` / `MCP_P2P_TALENT_AGENT_MODEL`)
+- Agent key: optional `agent.api_key` / `MCP_P2P_TALENT_AGENT_API_KEY` (sent only server-side as `Authorization: Bearer ...`)
+
+Enable the API Server on the Hermes Agent side and choose its key, for example:
+
+```sh
+API_SERVER_ENABLED=true
+API_SERVER_KEY=<api-server-key>
+```
+
+Then configure the dashboard side with environment variables (`MCP_P2P_TALENT_AGENT_URL`, `MCP_P2P_TALENT_AGENT_MODEL`, `MCP_P2P_TALENT_AGENT_API_KEY`) or in `~/.mcp-p2p-talent/config.json`:
+
+```json
+{
+  "agent": {
+    "url": "http://127.0.0.1:8642/v1",
+    "model": "hermes-agent",
+    "api_key": "<api-server-key>"
+  }
+}
+```
+
+The agent must have the P2P Talent MCP plugin installed to act on the node. The package never reads or writes `~/.hermes` or any other agent's configuration, and changing `agent.*` applies on the next dashboard request without restarting the daemon. If the API Server is not enabled or the URL/key is wrong, the Agent tab shows a setup hint; other screens remain usable.
 
 ## Threat model
 
@@ -244,7 +279,7 @@ The daemon embeds a browser dashboard:
 - The published client bundle contains no credential-signing private key, no Blind Peer address list, and no source files outside `dist/`.
 - Premium credentials are verified locally (Ed25519 over canonical fields) against the trusted issuer public key without network calls.
 - Application envelopes are signed, expire, and use nonce replay protection; Inbox payloads are sealed-box encrypted to the recipient public key.
-- The dashboard binds `127.0.0.1` by default; non-loopback binding requires explicit `dashboard.host`/`MCP_P2P_TALENT_DASHBOARD_HOST` configuration. The static token-entry page exposes no node data, and every data/API request on every interface requires the bearer token. A public HTTP listener is not TLS-protected: use a firewall and/or HTTPS reverse proxy and keep `~/.mcp-p2p-talent/dashboard.token` private.
+- The dashboard binds `127.0.0.1` by default; non-loopback binding requires explicit `dashboard.host`/`MCP_P2P_TALENT_DASHBOARD_HOST` configuration. The static token-entry page exposes no node data, and every data/API request on every interface requires the bearer token. Token holders can invoke all node actions (including publishing, Inbox, interviews, follows and Blind Peer connection) and use the agent chat, which acts through the owner's agent and can consume agent capacity; the agent API key is kept server-side and is never sent to the browser. A public HTTP listener is not TLS-protected: use a firewall and/or HTTPS reverse proxy and keep `~/.mcp-p2p-talent/dashboard.token` private.
 - The candidate privacy guard refuses to disclose contact details before explicit owner consent.
 
 ## Privacy limitations

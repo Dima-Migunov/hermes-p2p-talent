@@ -79,6 +79,9 @@ export declare class Daemon {
     private handleInterviewPoll;
     private handleInterviewRecordConsent;
     private handleInterviewListPending;
+    private handleInterviewList;
+    private handleInterviewTranscript;
+    private handleSubscriptionList;
     private handleSearchStart;
     private activeSkills;
     private broadcastCardRequest;

@@ -43,6 +43,7 @@ export interface SearchStatusView {
     include_demo: boolean;
     topics: string[];
     counters: SearchCounters;
+    candidates: SearchCandidateView[];
     new_candidates: SearchCandidateView[];
 }
 export interface SearchFunnelOptions {

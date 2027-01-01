@@ -74,6 +74,8 @@ export declare class InterviewService {
     sendMessage(sessionId: string, message: string): Promise<InterviewSendResult>;
     poll(sessionId: string): InterviewPollResult;
     getSession(sessionId: string): InterviewSessionView;
+    /** Lists every interview session in creation order. */
+    listSessions(): InterviewSessionView[];
     /** Lists target-side sessions awaiting the local owner's consent decision. */
     listPendingConsent(): InterviewSessionView[];
     private toView;
