@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.13" : "0.0.0-dev";
+var VERSION = true ? "0.1.14" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -4210,6 +4210,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   button:disabled { opacity: 0.55; cursor: default; }
   button.secondary { background: #e8edf5; color: var(--text); }
   button.danger { background: var(--danger); }
+  .toolbar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: 8px; }
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
   .tab {
     background: #e8edf5;
@@ -4332,7 +4333,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   <p>Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code> to control your node.</p>
 </header>
 <main>
-  <section class="card">
+  <section class="card" id="auth-card">
     <form id="auth-form" class="auth" autocomplete="off">
       <label for="token">Dashboard token</label>
       <div class="auth-row">
@@ -4344,6 +4345,10 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     </form>
   </section>
   <div id="dashboard-body" class="hidden">
+    <div class="toolbar">
+      <span class="muted">Signed in</span>
+      <button type="button" class="secondary" id="sign-out">Sign out</button>
+    </div>
     <nav id="tabs" class="tabs" role="tablist">
       <button type="button" class="tab active" data-tab="status" role="tab" aria-selected="true">Status</button>
       <button type="button" class="tab" data-tab="profile" role="tab" aria-selected="false">Profile</button>
@@ -4561,6 +4566,8 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   var authForm = document.getElementById('auth-form');
   var loadButton = document.getElementById('load');
   var clearButton = document.getElementById('clear');
+  var signOutButton = document.getElementById('sign-out');
+  var authCard = document.getElementById('auth-card');
   var errorBox = document.getElementById('error');
   var body = document.getElementById('dashboard-body');
 
@@ -4622,12 +4629,18 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     if (error && error.status === 401) {
       forgetStoredToken();
       body.classList.add('hidden');
+      authCard.classList.remove('hidden');
       showError(message);
       tokenInput.focus();
       return;
     }
-    if (messageId) setMessage(messageId, message, 'error');
-    else showError(message);
+    if (messageId) {
+      setMessage(messageId, message, 'error');
+    } else {
+      body.classList.add('hidden');
+      authCard.classList.remove('hidden');
+      showError(message);
+    }
   }
   function api(path, options) {
     options = options || {};
@@ -5327,6 +5340,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     clearError();
     var token = tokenInput.value.trim();
     if (!token) {
+      authCard.classList.remove('hidden');
       showError('Enter the dashboard token from ~/.mcp-p2p-talent/dashboard.token.');
       body.classList.add('hidden');
       return Promise.resolve();
@@ -5336,6 +5350,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       storeToken(token);
       renderSummary(byId('status-summary'), status);
       setMessage('status-message', '', 'info');
+      authCard.classList.add('hidden');
       body.classList.remove('hidden');
       showTab(state.activeTab || 'status');
     }).catch(function (error) {
@@ -5347,17 +5362,21 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     });
   }
 
+  function clearAuth() {
+    tokenInput.value = '';
+    forgetStoredToken();
+    body.classList.add('hidden');
+    authCard.classList.remove('hidden');
+    clearError();
+    tokenInput.focus();
+  }
+
   authForm.addEventListener('submit', function (event) {
     event.preventDefault();
     loadDashboard();
   });
-  clearButton.addEventListener('click', function () {
-    tokenInput.value = '';
-    forgetStoredToken();
-    body.classList.add('hidden');
-    clearError();
-    tokenInput.focus();
-  });
+  clearButton.addEventListener('click', clearAuth);
+  signOutButton.addEventListener('click', clearAuth);
 
   var tabButtons = document.querySelectorAll('.tab');
   for (var t = 0; t < tabButtons.length; t++) {
@@ -5616,6 +5635,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   var storedToken = readStoredToken();
   if (storedToken) {
     tokenInput.value = storedToken;
+    authCard.classList.add('hidden');
     loadDashboard();
   } else {
     tokenInput.focus();

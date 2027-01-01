@@ -272,6 +272,8 @@ Then configure the dashboard side with environment variables (`MCP_P2P_TALENT_AG
 
 The agent must have the P2P Talent MCP plugin installed to act on the node. The package never reads or writes `~/.hermes` or any other agent's configuration, and changing `agent.*` applies on the next dashboard request without restarting the daemon. If the API Server is not enabled or the URL/key is wrong, the Agent tab shows a setup hint; other screens remain usable.
 
+On a multiplexed Hermes Agent gateway with named profiles, keep the API Server enabled on the default profile and give the target profile its own env key (`hermes --profile <profile> config set API_SERVER_KEY <key>`). Then set `agent.url` to `http://127.0.0.1:8642/p/<profile>/v1`, `agent.model` to `<profile>` (the id advertised by `/v1/models`), and `agent.api_key` to that profile's key.
+
 ## Threat model
 
 - Transport uses Noise IK on every HyperDHT connection; profile cards are Ed25519-signed and bound to the connection public key, and the signature covers `drive_key`.

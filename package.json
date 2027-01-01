@@ -1,6 +1,6 @@
 {
   "name": "mcp-p2p-talent",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "P2P Talent network client daemon, MCP bridge, CLI and portable Agent Plugins v1 skills",
   "license": "UNLICENSED",
   "type": "module",
