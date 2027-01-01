@@ -3,7 +3,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.14" : "0.0.0-dev";
+var VERSION = true ? "0.1.15" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -2529,8 +2529,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   }
   header { background: #0f172a; color: #fff; padding: 20px 24px; }
   header h1 { margin: 0; font-size: 22px; }
-  header p { margin: 6px 0 0; color: #cbd5e1; font-size: 14px; }
-  header code { color: #e2e8f0; }
+  .header-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   main { max-width: 1120px; margin: 0 auto; padding: 22px; display: grid; gap: 16px; }
   .card {
     background: var(--card);
@@ -2569,7 +2568,6 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   button:disabled { opacity: 0.55; cursor: default; }
   button.secondary { background: #e8edf5; color: var(--text); }
   button.danger { background: var(--danger); }
-  .toolbar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: 8px; }
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
   .tab {
     background: #e8edf5;
@@ -2688,8 +2686,10 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
 </head>
 <body>
 <header>
-  <h1>P2P Talent Dashboard</h1>
-  <p>Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code> to control your node.</p>
+  <div class="header-row">
+    <h1>P2P Talent Dashboard</h1>
+    <button type="button" class="secondary hidden" id="sign-out">Sign out</button>
+  </div>
 </header>
 <main>
   <section class="card" id="auth-card">
@@ -2704,10 +2704,6 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     </form>
   </section>
   <div id="dashboard-body" class="hidden">
-    <div class="toolbar">
-      <span class="muted">Signed in</span>
-      <button type="button" class="secondary" id="sign-out">Sign out</button>
-    </div>
     <nav id="tabs" class="tabs" role="tablist">
       <button type="button" class="tab active" data-tab="status" role="tab" aria-selected="true">Status</button>
       <button type="button" class="tab" data-tab="profile" role="tab" aria-selected="false">Profile</button>
@@ -2988,6 +2984,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     if (error && error.status === 401) {
       forgetStoredToken();
       body.classList.add('hidden');
+      signOutButton.classList.add('hidden');
       authCard.classList.remove('hidden');
       showError(message);
       tokenInput.focus();
@@ -2997,6 +2994,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       setMessage(messageId, message, 'error');
     } else {
       body.classList.add('hidden');
+      signOutButton.classList.add('hidden');
       authCard.classList.remove('hidden');
       showError(message);
     }
@@ -3702,6 +3700,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       authCard.classList.remove('hidden');
       showError('Enter the dashboard token from ~/.mcp-p2p-talent/dashboard.token.');
       body.classList.add('hidden');
+      signOutButton.classList.add('hidden');
       return Promise.resolve();
     }
     loadButton.disabled = true;
@@ -3710,6 +3709,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       renderSummary(byId('status-summary'), status);
       setMessage('status-message', '', 'info');
       authCard.classList.add('hidden');
+      signOutButton.classList.remove('hidden');
       body.classList.remove('hidden');
       showTab(state.activeTab || 'status');
     }).catch(function (error) {
@@ -3725,6 +3725,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     tokenInput.value = '';
     forgetStoredToken();
     body.classList.add('hidden');
+    signOutButton.classList.add('hidden');
     authCard.classList.remove('hidden');
     clearError();
     tokenInput.focus();
