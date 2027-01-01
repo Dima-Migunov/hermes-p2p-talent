@@ -2334,7 +2334,7 @@ function registerViewCommands(program2) {
 }
 
 // src/version.ts
-var VERSION = true ? "0.1.10" : "0.0.0-dev";
+var VERSION = true ? "0.1.11" : "0.0.0-dev";
 
 // src/cli.ts
 var distDir = path10.dirname(fileURLToPath(import.meta.url));

@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.10" : "0.0.0-dev";
+var VERSION = true ? "0.1.11" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -4029,51 +4029,219 @@ var DASHBOARD_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>P2P Talent Dashboard</title>
+<link rel="icon" href="data:,">
 <style>
-  body { font-family: system-ui, sans-serif; margin: 24px; max-width: 960px; }
-  section { border: 1px solid #ccc; border-radius: 6px; padding: 12px 16px; margin: 16px 0; }
-  pre { white-space: pre-wrap; word-break: break-word; background: #f6f6f6; padding: 8px; }
-  #error { color: #a00; font-weight: 600; margin: 12px 0; }
-  button { margin-right: 6px; }
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --border: #dbe1e8;
+    --text: #1b2430;
+    --muted: #5d6978;
+    --accent: #2563eb;
+    --danger: #b42318;
+    --soft: #f8fafc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  header { background: #0f172a; color: #fff; padding: 20px 24px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 6px 0 0; color: #cbd5e1; font-size: 14px; }
+  header code { color: #e2e8f0; }
+  main { max-width: 1120px; margin: 0 auto; padding: 22px; display: grid; gap: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+  .card h2 { margin: 0 0 12px; font-size: 16px; }
+  .auth { display: grid; gap: 8px; }
+  .auth label { font-size: 13px; color: var(--muted); }
+  .auth-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  input[type="password"] {
+    flex: 1 1 320px;
+    min-width: 0;
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font: inherit;
+  }
+  button {
+    padding: 9px 14px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(0.95); }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button.secondary { background: #e8edf5; color: var(--text); }
+  button.danger { background: var(--danger); }
+  #error {
+    display: none;
+    margin-top: 4px;
+    padding: 9px 11px;
+    border: 1px solid #fecdca;
+    border-radius: 7px;
+    background: #fef3f2;
+    color: var(--danger);
+    font-size: 14px;
+  }
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+  }
+  .summary-item {
+    padding: 10px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    background: var(--soft);
+    overflow-wrap: anywhere;
+  }
+  .summary-label {
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .summary-value { margin-top: 4px; font-size: 13px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px;
+  }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid #eef2f7;
+  }
+  .row:first-child { border-top: 0; padding-top: 0; }
+  .row-main { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+  .row-title { font-weight: 600; font-size: 14px; }
+  .row-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .row-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .empty { color: var(--muted); font-size: 14px; margin: 0; }
+  .profile-summary { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  .files { margin-top: 14px; }
+  .payload { margin-top: 8px; }
+  pre {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 260px;
+    overflow: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 7px;
+    background: var(--soft);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .hidden { display: none !important; }
+  @media (max-width: 700px) {
+    header { padding: 16px; }
+    main { padding: 14px; }
+    .grid { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
-<h1>P2P Talent Dashboard</h1>
-<p>P2P Talent dashboard. Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code>.</p>
-<p><input id="token" type="password" size="72" placeholder="dashboard token"> <button id="load" type="button">Load</button></p>
-<div id="error" hidden></div>
-<section>
-  <h2>Profile</h2>
-  <pre id="profile">(load the dashboard to view the profile)</pre>
-</section>
-<section>
-  <h2>Inbox</h2>
-  <pre id="inbox">(load the dashboard to view Inbox messages)</pre>
-</section>
-<section>
-  <h2>Pending consents</h2>
-  <div id="interviews"></div>
-</section>
-<section>
-  <h2>Search</h2>
-  <div id="searches"></div>
-</section>
-<section>
-  <h2>Feed</h2>
-  <pre id="feed">(load the dashboard to view feed updates)</pre>
-</section>
+<header>
+  <h1>P2P Talent Dashboard</h1>
+  <p>Paste the bearer token from <code>~/.mcp-p2p-talent/dashboard.token</code> to view node data.</p>
+</header>
+<main>
+  <section class="card">
+    <form id="auth-form" class="auth" autocomplete="off">
+      <label for="token">Dashboard token</label>
+      <div class="auth-row">
+        <input id="token" type="password" size="72" placeholder="dashboard token" autocomplete="off" spellcheck="false">
+        <button id="load" type="submit">Load dashboard</button>
+        <button id="clear" type="button" class="secondary">Clear</button>
+      </div>
+      <div id="error" role="alert"></div>
+    </form>
+  </section>
+  <div id="dashboard-body" class="hidden">
+    <section class="card">
+      <h2>Node status</h2>
+      <div id="status-summary" class="summary"></div>
+    </section>
+    <div class="grid">
+      <section class="card">
+        <h2>Profile</h2>
+        <div id="profile"></div>
+      </section>
+      <section class="card">
+        <h2>Inbox</h2>
+        <div id="inbox"></div>
+      </section>
+      <section class="card">
+        <h2>Pending consents</h2>
+        <div id="interviews"></div>
+      </section>
+      <section class="card">
+        <h2>Search</h2>
+        <div id="searches"></div>
+      </section>
+      <section class="card">
+        <h2>Feed</h2>
+        <div id="feed"></div>
+      </section>
+    </div>
+  </div>
+</main>
 <script>
 (function () {
   var tokenInput = document.getElementById('token');
+  var authForm = document.getElementById('auth-form');
+  var loadButton = document.getElementById('load');
+  var clearButton = document.getElementById('clear');
   var errorBox = document.getElementById('error');
+  var body = document.getElementById('dashboard-body');
+  var summaryEl = document.getElementById('status-summary');
+  var profileEl = document.getElementById('profile');
+  var inboxEl = document.getElementById('inbox');
+  var interviewsEl = document.getElementById('interviews');
+  var searchesEl = document.getElementById('searches');
+  var feedEl = document.getElementById('feed');
 
   function showError(message) {
     errorBox.textContent = message;
-    errorBox.hidden = false;
+    errorBox.style.display = 'block';
   }
   function clearError() {
-    errorBox.hidden = true;
+    errorBox.style.display = 'none';
     errorBox.textContent = '';
+  }
+  function makeElement(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function shorten(value) {
+    if (typeof value !== 'string') return '';
+    return value.length > 18 ? value.slice(0, 12) + '...' + value.slice(-4) : value;
+  }
+  function formatTime(value) {
+    if (typeof value !== 'number') return String(value);
+    try { return new Date(value).toLocaleString(); } catch (error) { return String(value); }
+  }
+  function emptyState(text) {
+    return makeElement('p', 'empty', text);
   }
   function api(path, options) {
     options = options || {};
@@ -4082,96 +4250,305 @@ var DASHBOARD_HTML = `<!doctype html>
     return fetch(path, {
       method: options.method || 'GET',
       headers: headers,
+      cache: 'no-store',
       body: options.body
     }).then(function (response) {
       return response.text().then(function (text) {
-        if (response.status === 503) throw new Error('Daemon unavailable: ' + text);
-        if (!response.ok) throw new Error(text || ('Request failed: ' + response.status));
-        return text ? JSON.parse(text) : null;
+        var data = null;
+        if (text) {
+          try { data = JSON.parse(text); } catch (error) { data = text; }
+        }
+        if (!response.ok) {
+          var detail = '';
+          if (data && typeof data === 'object') {
+            detail = data.error ? String(data.error) : '';
+            if (data.message) detail = (detail ? detail + ': ' : '') + String(data.message);
+          } else if (typeof data === 'string') {
+            detail = data;
+          }
+          var message;
+          if (response.status === 401) {
+            message = 'Invalid dashboard token. Paste the token from ~/.mcp-p2p-talent/dashboard.token.';
+          } else if (response.status === 503) {
+            message = 'Daemon unavailable: ' + (detail || ('HTTP ' + response.status));
+          } else {
+            message = detail || ('Request failed: HTTP ' + response.status);
+          }
+          var error = new Error(message);
+          error.status = response.status;
+          throw error;
+        }
+        return data;
       });
     });
   }
-  function renderText(id, value) {
-    document.getElementById(id).textContent = JSON.stringify(value, null, 2);
-  }
-  function actionButton(label, handler) {
-    var button = document.createElement('button');
+  function actionButton(label, className, handler) {
+    var button = makeElement('button', className, label);
     button.type = 'button';
-    button.textContent = label;
     button.addEventListener('click', function () {
-      handler().then(loadAll).catch(function (error) { showError(error.message); });
+      button.disabled = true;
+      clearError();
+      handler().then(function () {
+        return loadAll();
+      }).then(function () {
+        button.disabled = false;
+      }, function (error) {
+        button.disabled = false;
+        showError(error.message);
+      });
     });
     return button;
   }
-  function renderSearches(searches) {
-    var list = document.getElementById('searches');
-    list.innerHTML = '';
-    if (!searches.length) {
-      list.textContent = 'No active searches.';
-      return;
-    }
-    searches.forEach(function (search) {
-      var row = document.createElement('div');
-      row.textContent = search.search_id + ' \u2014 skills: ' + search.skills.join(', ');
-      row.appendChild(actionButton('Stop search', function () {
-        return api('/api/search/stop', {
-          method: 'POST',
-          body: JSON.stringify({ search_id: search.search_id })
-        });
-      }));
-      list.appendChild(row);
-      api('/api/search/' + encodeURIComponent(search.search_id)).then(function (status) {
-        var details = document.createElement('pre');
-        details.textContent = JSON.stringify(status, null, 2);
-        list.appendChild(details);
-      }).catch(function (error) { showError(error.message); });
+  function renderSummary(status) {
+    summaryEl.innerHTML = '';
+    var items = [
+      ['Pubkey', status && status.pubkey ? status.pubkey : '-'],
+      ['Version', status && status.version ? status.version : '-'],
+      ['Premium', status && status.premium ? 'yes' : 'no'],
+      ['Dashboard URL', status && status.dashboard_url ? status.dashboard_url : '-'],
+      ['Topics', status && status.topics ? String(status.topics.length) : '0'],
+      ['Peers', status && status.peers ? String(status.peers.length) : '0']
+    ];
+    items.forEach(function (item) {
+      var block = makeElement('div', 'summary-item');
+      block.appendChild(makeElement('div', 'summary-label', item[0]));
+      block.appendChild(makeElement('div', 'summary-value', item[1]));
+      summaryEl.appendChild(block);
     });
   }
-  function renderInterviews(sessions) {
-    var list = document.getElementById('interviews');
-    list.innerHTML = '';
+  function renderProfile(profile) {
+    profileEl.innerHTML = '';
+    if (!profile || !profile.card) {
+      profileEl.appendChild(emptyState('No published profile card yet.'));
+    } else {
+      var card = profile.card;
+      var grid = makeElement('div', 'summary');
+      var fields = [
+        ['Name', card.profile.name],
+        ['Role', card.profile.role_or_focus],
+        ['Status', card.status],
+        ['Tier', card.tier],
+        ['Entity', card.entity_type],
+        ['Skills', (card.profile.skills || []).join(', ')]
+      ];
+      fields.forEach(function (field) {
+        var block = makeElement('div', 'summary-item');
+        block.appendChild(makeElement('div', 'summary-label', field[0]));
+        block.appendChild(makeElement('div', 'summary-value', field[1] || '-'));
+        grid.appendChild(block);
+      });
+      profileEl.appendChild(grid);
+      if (card.profile.summary) {
+        profileEl.appendChild(makeElement('p', 'profile-summary', card.profile.summary));
+      }
+    }
+    var files = profile && profile.files ? profile.files : [];
+    var filesBlock = makeElement('div', 'files');
+    filesBlock.appendChild(makeElement('div', 'summary-label', 'Portfolio files (' + files.length + ')'));
+    if (!files.length) {
+      filesBlock.appendChild(emptyState('No portfolio files.'));
+    } else {
+      files.forEach(function (file) {
+        filesBlock.appendChild(
+          makeElement('div', 'row-sub', file.path + ' (' + file.size + ' bytes)')
+        );
+      });
+    }
+    profileEl.appendChild(filesBlock);
+  }
+  function renderInbox(result) {
+    inboxEl.innerHTML = '';
+    var messages = result && result.messages ? result.messages : [];
+    if (!messages.length) {
+      inboxEl.appendChild(emptyState('No Inbox messages.'));
+      return;
+    }
+    messages.forEach(function (message) {
+      var row = makeElement('div', 'row');
+      var main = makeElement('div', 'row-main');
+      main.appendChild(
+        makeElement(
+          'div',
+          'row-title',
+          (message.type || 'message') + ' from ' + shorten(message.from_pubkey)
+        )
+      );
+      main.appendChild(makeElement('div', 'row-sub', 'Received: ' + formatTime(message.received_at)));
+      main.appendChild(makeElement('pre', 'payload', JSON.stringify(message.payload, null, 2)));
+      row.appendChild(main);
+      inboxEl.appendChild(row);
+    });
+  }
+  function renderFeed(result) {
+    feedEl.innerHTML = '';
+    var updates = result && result.updates ? result.updates : [];
+    if (!updates.length) {
+      feedEl.appendChild(emptyState('No feed updates.'));
+      return;
+    }
+    updates.forEach(function (update) {
+      var row = makeElement('div', 'row');
+      var main = makeElement('div', 'row-main');
+      main.appendChild(makeElement('div', 'row-title', update.path));
+      main.appendChild(
+        makeElement(
+          'div',
+          'row-sub',
+          formatTime(update.published_at) + ' - ' + shorten(update.pubkey)
+        )
+      );
+      row.appendChild(main);
+      feedEl.appendChild(row);
+    });
+  }
+  function renderInterviews(result) {
+    interviewsEl.innerHTML = '';
+    var sessions = result && result.sessions ? result.sessions : [];
     if (!sessions.length) {
-      list.textContent = 'No pending interview consents.';
+      interviewsEl.appendChild(emptyState('No pending interview consents.'));
       return;
     }
     sessions.forEach(function (session) {
-      var row = document.createElement('div');
-      row.textContent = session.session_id + ' \u2014 peer ' + session.peer_pubkey + ' (' + session.state + ') ';
-      row.appendChild(actionButton('Grant', function () {
-        return api('/api/consent', {
-          method: 'POST',
-          body: JSON.stringify({ session_id: session.session_id, granted: true })
+      var row = makeElement('div', 'row');
+      var main = makeElement('div', 'row-main');
+      main.appendChild(makeElement('div', 'row-title', session.session_id));
+      main.appendChild(
+        makeElement(
+          'div',
+          'row-sub',
+          'Peer: ' + shorten(session.peer_pubkey) + ' - state: ' + session.state
+        )
+      );
+      row.appendChild(main);
+      var actions = makeElement('div', 'row-actions');
+      actions.appendChild(
+        actionButton('Grant', '', function () {
+          return api('/api/consent', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: session.session_id, granted: true })
+          });
+        })
+      );
+      actions.appendChild(
+        actionButton('Deny', 'danger', function () {
+          return api('/api/consent', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: session.session_id, granted: false })
+          });
+        })
+      );
+      row.appendChild(actions);
+      interviewsEl.appendChild(row);
+    });
+  }
+  function renderSearches(result) {
+    searchesEl.innerHTML = '';
+    var searches = result && result.searches ? result.searches : [];
+    if (!searches.length) {
+      searchesEl.appendChild(emptyState('No active searches.'));
+      return;
+    }
+    searches.forEach(function (search) {
+      var row = makeElement('div', 'row');
+      var main = makeElement('div', 'row-main');
+      main.appendChild(makeElement('div', 'row-title', search.search_id));
+      main.appendChild(
+        makeElement(
+          'div',
+          'row-sub',
+          'Skills: ' + (search.skills || []).join(', ') +
+            ' - entity: ' + (search.entity_type || 'any') +
+            ' - demo: ' + (search.include_demo ? 'yes' : 'no')
+        )
+      );
+      var details = makeElement('pre', 'payload search-details hidden', 'Loading details...');
+      main.appendChild(details);
+      row.appendChild(main);
+      var actions = makeElement('div', 'row-actions');
+      actions.appendChild(
+        actionButton('Stop', 'danger', function () {
+          return api('/api/search/stop', {
+            method: 'POST',
+            body: JSON.stringify({ search_id: search.search_id })
+          });
+        })
+      );
+      row.appendChild(actions);
+      searchesEl.appendChild(row);
+      api('/api/search/' + encodeURIComponent(search.search_id))
+        .then(function (status) {
+          details.textContent = JSON.stringify(status, null, 2);
+          details.classList.remove('hidden');
+        })
+        .catch(function (error) {
+          details.textContent = error.message;
+          details.classList.remove('hidden');
         });
-      }));
-      row.appendChild(actionButton('Deny', function () {
-        return api('/api/consent', {
-          method: 'POST',
-          body: JSON.stringify({ session_id: session.session_id, granted: false })
-        });
-      }));
-      list.appendChild(row);
     });
   }
   function loadAll() {
     clearError();
+    var token = tokenInput.value.trim();
+    if (!token) {
+      showError('Enter the dashboard token from ~/.mcp-p2p-talent/dashboard.token.');
+      body.classList.add('hidden');
+      return Promise.resolve();
+    }
+    loadButton.disabled = true;
     return Promise.all([
-      api('/api/profile').then(function (value) { renderText('profile', value); }),
-      api('/api/inbox').then(function (value) { renderText('inbox', value); }),
-      api('/api/feed').then(function (value) { renderText('feed', value); }),
-      api('/api/interviews').then(function (value) { renderInterviews(value.sessions || []); }),
-      api('/api/search').then(function (value) { renderSearches(value.searches || []); })
-    ]).catch(function (error) {
+      api('/api/status'),
+      api('/api/profile'),
+      api('/api/inbox'),
+      api('/api/feed'),
+      api('/api/interviews'),
+      api('/api/search')
+    ]).then(function (results) {
+      renderSummary(results[0]);
+      renderProfile(results[1]);
+      renderInbox(results[2]);
+      renderFeed(results[3]);
+      renderInterviews(results[4]);
+      renderSearches(results[5]);
+      body.classList.remove('hidden');
+    }).catch(function (error) {
       showError(error.message);
-      document.getElementById('profile').textContent =
-        'Daemon unavailable: could not load node data.';
+      if (error.status === 401) body.classList.add('hidden');
+    }).then(function () {
+      loadButton.disabled = false;
+    }, function () {
+      loadButton.disabled = false;
     });
   }
-  document.getElementById('load').addEventListener('click', loadAll);
+  authForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    loadAll();
+  });
+  clearButton.addEventListener('click', function () {
+    tokenInput.value = '';
+    body.classList.add('hidden');
+    clearError();
+    tokenInput.focus();
+  });
+  tokenInput.focus();
 })();
 </script>
 </body>
 </html>`;
 async function handleRequest(req, res, tokenStore, invoke) {
+  const method = req.method ?? "GET";
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const pathname = url.pathname;
+  if (method === "GET" && pathname === "/") {
+    sendHtml(res, 200, DASHBOARD_HTML);
+    return;
+  }
+  if (method === "GET" && pathname === "/favicon.ico") {
+    if (!res.headersSent) {
+      res.writeHead(204, { "cache-control": "no-store" });
+      res.end();
+    }
+    return;
+  }
   if (!isAuthorized(req, tokenStore)) {
     sendJson(res, 401, { error: "unauthorized" });
     return;
@@ -4190,14 +4567,7 @@ async function handleRequest(req, res, tokenStore, invoke) {
       }
     }
   };
-  const method = req.method ?? "GET";
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const pathname = url.pathname;
   if (method === "GET") {
-    if (pathname === "/") {
-      sendHtml(res, 200, DASHBOARD_HTML);
-      return;
-    }
     if (pathname === "/api/status") {
       await respond(() => invoke("node_status"));
       return;
