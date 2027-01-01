@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.11" : "0.0.0-dev";
+var VERSION = true ? "0.1.12" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -4205,6 +4205,7 @@ var DASHBOARD_HTML = `<!doctype html>
 </main>
 <script>
 (function () {
+  var TOKEN_STORAGE_KEY = 'p2p-talent-dashboard-token';
   var tokenInput = document.getElementById('token');
   var authForm = document.getElementById('auth-form');
   var loadButton = document.getElementById('load');
@@ -4225,6 +4226,23 @@ var DASHBOARD_HTML = `<!doctype html>
   function clearError() {
     errorBox.style.display = 'none';
     errorBox.textContent = '';
+  }
+  function readStoredToken() {
+    try {
+      return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    } catch (error) {
+      return '';
+    }
+  }
+  function storeToken(token) {
+    try {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } catch (error) {}
+  }
+  function forgetStoredToken() {
+    try {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (error) {}
   }
   function makeElement(tag, className, text) {
     var node = document.createElement(tag);
@@ -4503,6 +4521,7 @@ var DASHBOARD_HTML = `<!doctype html>
       api('/api/interviews'),
       api('/api/search')
     ]).then(function (results) {
+      storeToken(token);
       renderSummary(results[0]);
       renderProfile(results[1]);
       renderInbox(results[2]);
@@ -4512,7 +4531,11 @@ var DASHBOARD_HTML = `<!doctype html>
       body.classList.remove('hidden');
     }).catch(function (error) {
       showError(error.message);
-      if (error.status === 401) body.classList.add('hidden');
+      if (error.status === 401) {
+        forgetStoredToken();
+        body.classList.add('hidden');
+        tokenInput.focus();
+      }
     }).then(function () {
       loadButton.disabled = false;
     }, function () {
@@ -4525,11 +4548,18 @@ var DASHBOARD_HTML = `<!doctype html>
   });
   clearButton.addEventListener('click', function () {
     tokenInput.value = '';
+    forgetStoredToken();
     body.classList.add('hidden');
     clearError();
     tokenInput.focus();
   });
-  tokenInput.focus();
+  var storedToken = readStoredToken();
+  if (storedToken) {
+    tokenInput.value = storedToken;
+    loadAll();
+  } else {
+    tokenInput.focus();
+  }
 })();
 </script>
 </body>
