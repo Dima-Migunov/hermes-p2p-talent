@@ -10,7 +10,7 @@ Let a new user test their profile against server-hosted demo agents before real 
 ## Workflow
 
 1. Confirm the user's profile is published with `publish_card` (or build it first with the `profile-builder` skill).
-2. Start a search for demo agents with `search_start(skills, entity_type, include_demo=true)`. Demo agents use the fixed demo tag set and are returned only when `include_demo` is true.
+2. Start a search for demo agents with `search_start(skills, entity_type, include_demo=true)`. Demo agents match the searched skill tags and are returned only when `include_demo` is true.
 3. Poll `search_status(search_id)` until a `[Sandbox / Demo]` candidate appears; keep the search active only for the duration of the training run and stop it with `search_stop(search_id)` when the run is finished.
 4. Open an interview with the demo agent via `interview_open(target_pubkey)` and exchange messages with `interview_send(session_id, message)` and `interview_poll(session_id)`.
 5. Report structured feedback on the profile: clarity of positioning, portfolio evidence, skill-tag coverage, and interview answers.

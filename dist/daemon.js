@@ -3,7 +3,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.17" : "0.0.0-dev";
+var VERSION = true ? "0.1.18" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -1257,10 +1257,10 @@ function verifyPremiumCredential(raw, options) {
   return { valid: true, credential };
 }
 var TIER_TAG_LIMITS = {
+  demo: 5,
   free: 5,
   premium_annual: 20
 };
-var DEMO_FIXED_TAGS = ["python", "ai-agents", "postgresql", "p2p"];
 function validateTagLimits(tier, skills) {
   let normalized;
   try {
@@ -1269,14 +1269,6 @@ function validateTagLimits(tier, skills) {
     return { ok: false, reason: "invalid_skill_tag" };
   }
   if (normalized.length === 0) return { ok: false, reason: "at_least_one_skill_required" };
-  if (tier === "demo") {
-    const allowed = new Set(DEMO_FIXED_TAGS);
-    const invalid = normalized.filter((tag) => !allowed.has(tag));
-    if (invalid.length > 0) {
-      return { ok: false, reason: "demo tier requires fixed demo tags" };
-    }
-    return { ok: true, skills: normalized };
-  }
   const limit = TIER_TAG_LIMITS[tier];
   if (normalized.length > limit) {
     return { ok: false, reason: `${tier} tier allows at most ${limit} skill tags` };
@@ -2907,7 +2899,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
           </select>
         </label>
         <div><button type="submit" id="training-start" disabled>Start training</button></div>
-        <div class="full muted" id="training-tags-hint">Demo agents only match the fixed demo tags: python, ai-agents, postgresql, p2p.</div>
+        <div class="full muted" id="training-tags-hint">Demo agents match the skill tags you search for.</div>
       </form>
       <h3>[Sandbox / Demo] Search</h3>
       <div id="training-search"></div>
@@ -2976,7 +2968,6 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   var TRAINING_POLL_MS = 2000;
   var EVENT_COALESCE_MS = 100;
   var EVENT_BACKOFF_MS = [1000, 2000, 5000, 10000];
-  var DEMO_TAGS = ['python', 'ai-agents', 'postgresql', 'p2p'];
   var tokenInput = document.getElementById('token');
   var authForm = document.getElementById('auth-form');
   var loadButton = document.getElementById('load');
@@ -3881,7 +3872,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     var candidates = state.training.candidates || [];
     if (!candidates.length) {
       container.appendChild(emptyState(state.training.searchId
-        ? 'No [Sandbox / Demo] candidates yet. Demo agents only match: ' + DEMO_TAGS.join(', ') + '.'
+        ? 'No [Sandbox / Demo] candidates yet. Demo agents match the skill tags searched for.'
         : 'Start training to find [Sandbox / Demo] agents.'));
       return;
     }

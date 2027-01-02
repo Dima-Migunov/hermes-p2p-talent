@@ -41,11 +41,10 @@ export type CredentialCheck = {
 };
 export declare function verifyPremiumCredential(raw: unknown, options: VerifyCredentialOptions): CredentialCheck;
 export declare const TIER_TAG_LIMITS: {
+    readonly demo: 5;
     readonly free: 5;
     readonly premium_annual: 20;
 };
-/** Demo tier uses a fixed, predictable skill tag set (see demo-sandbox spec). */
-export declare const DEMO_FIXED_TAGS: readonly ["python", "ai-agents", "postgresql", "p2p"];
 export type TagLimitedTier = 'demo' | 'free' | 'premium_annual';
 export type TagLimitCheck = {
     ok: true;
@@ -55,4 +54,3 @@ export type TagLimitCheck = {
     reason: string;
 };
 export declare function validateTagLimits(tier: TagLimitedTier, skills: readonly string[]): TagLimitCheck;
-export declare function isKnownDemoTag(tag: string): boolean;
