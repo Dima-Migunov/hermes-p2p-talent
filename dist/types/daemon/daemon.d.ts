@@ -47,6 +47,7 @@ export declare class Daemon {
     private blindSyncDirty;
     private blindSyncTimer?;
     private blindSyncFailures;
+    private readonly eventListeners;
     private readonly peers;
     private readonly pendingCardRequests;
     private readonly pendingDriveKeyRequests;

@@ -3,7 +3,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.16" : "0.0.0-dev";
+var VERSION = true ? "0.1.17" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -2974,6 +2974,8 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   var TOKEN_STORAGE_KEY = 'p2p-talent-dashboard-token';
   var SANDBOX_LABEL = '[Sandbox / Demo]';
   var TRAINING_POLL_MS = 2000;
+  var EVENT_COALESCE_MS = 100;
+  var EVENT_BACKOFF_MS = [1000, 2000, 5000, 10000];
   var DEMO_TAGS = ['python', 'ai-agents', 'postgresql', 'p2p'];
   var tokenInput = document.getElementById('token');
   var authForm = document.getElementById('auth-form');
@@ -2993,6 +2995,15 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     agentHistory: [],
     agentStreaming: false,
     agentAbort: null,
+    events: {
+      active: false,
+      connected: false,
+      attempt: 0,
+      controller: null,
+      reader: null,
+      timer: null,
+      pending: {}
+    },
     training: {
       profile: null,
       prefilledSkills: '',
@@ -3063,6 +3074,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   function reportError(error, messageId) {
     var message = error && error.message ? error.message : String(error);
     if (error && error.status === 401) {
+      stopEvents();
       forgetStoredToken();
       body.classList.add('hidden');
       signOutButton.classList.add('hidden');
@@ -3126,6 +3138,166 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       method: 'POST',
       body: JSON.stringify(params || {})
     });
+  }
+
+  function scheduleEventRefresh(timerKey, run) {
+    var events = state.events;
+    if (!events.active || events.pending[timerKey]) return;
+    events.pending[timerKey] = setTimeout(function () {
+      delete events.pending[timerKey];
+      if (!events.active) return;
+      run();
+    }, EVENT_COALESCE_MS);
+  }
+  function dispatchDashboardEvent(event) {
+    if (event.type === 'inbox_message') {
+      if (state.activeTab === 'inbox') scheduleEventRefresh('inbox', loadInbox);
+      return;
+    }
+    if (event.type === 'feed_item') {
+      if (state.activeTab === 'feed') scheduleEventRefresh('feed', loadFeedTab);
+      return;
+    }
+    if (event.type === 'search_candidate') {
+      if (state.activeTab === 'training' && state.training.searchId) {
+        scheduleEventRefresh('training-search', pollTrainingSearch);
+      }
+      return;
+    }
+    if (event.type === 'interview_message' || event.type === 'consent_request' || event.type === 'consent_recorded') {
+      if (state.activeTab === 'interviews') scheduleEventRefresh('interviews', loadInterviews);
+      if (state.activeTab === 'training' && state.training.sessionId) {
+        scheduleEventRefresh('training-interview', pollTrainingInterview);
+      }
+    }
+  }
+  function handleEventFrame(rawEvent) {
+    var lines = rawEvent.split('\n');
+    var dataLines = [];
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/\r$/, '');
+      if (!line || line.charAt(0) === ':') continue;
+      if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    var parsed = null;
+    try { parsed = JSON.parse(dataLines.join('\n')); } catch (error) { return; }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') return;
+    dispatchDashboardEvent(parsed);
+  }
+  function refreshActiveTab() {
+    if (state.activeTab === 'training') {
+      refreshTraining();
+      return;
+    }
+    var loader = loaders[state.activeTab];
+    if (loader) loader();
+  }
+  function scheduleEventReconnect() {
+    var events = state.events;
+    if (!events.active || events.timer) return;
+    var delay = EVENT_BACKOFF_MS[Math.min(events.attempt, EVENT_BACKOFF_MS.length - 1)];
+    events.attempt += 1;
+    events.timer = setTimeout(function () {
+      events.timer = null;
+      if (events.active) connectEvents();
+    }, delay);
+  }
+  async function runEventConnection(controller) {
+    var events = state.events;
+    try {
+      var response = await fetch('/api/events', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + tokenInput.value.trim() },
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!events.active || events.controller !== controller) return;
+      if (response.status === 401) {
+        var authError = new Error('Invalid dashboard token. Paste the token from ~/.mcp-p2p-talent/dashboard.token.');
+        authError.status = 401;
+        throw authError;
+      }
+      if (!response.ok || !response.body) {
+        throw new Error('Event stream unavailable: HTTP ' + response.status);
+      }
+      events.connected = true;
+      events.attempt = 0;
+      syncTrainingTimers();
+      refreshActiveTab();
+      var reader = response.body.getReader();
+      events.reader = reader;
+      var decoder = new TextDecoder();
+      var buffer = '';
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        if (!events.active || events.controller !== controller) return;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+        var separator = buffer.indexOf('\n\n');
+        while (separator !== -1) {
+          handleEventFrame(buffer.slice(0, separator));
+          buffer = buffer.slice(separator + 2);
+          separator = buffer.indexOf('\n\n');
+        }
+      }
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      if (!events.active || events.controller !== controller) return;
+      if (error && error.status === 401) {
+        reportError(error);
+        return;
+      }
+      // Stream failures stay silent; the reconnect loop keeps screens usable.
+    }
+  }
+  function connectEvents() {
+    var events = state.events;
+    if (!events.active || events.controller) return;
+    var controller = new AbortController();
+    events.controller = controller;
+    runEventConnection(controller).finally(function () {
+      if (events.controller !== controller) return;
+      events.controller = null;
+      events.reader = null;
+      events.connected = false;
+      syncTrainingTimers();
+      if (events.active) scheduleEventReconnect();
+    });
+  }
+  function startEvents() {
+    if (state.events.active || state.events.controller || state.events.timer) stopEvents();
+    state.events.active = true;
+    state.events.connected = false;
+    state.events.attempt = 0;
+    connectEvents();
+  }
+  function stopEvents() {
+    var events = state.events;
+    events.active = false;
+    events.connected = false;
+    events.attempt = 0;
+    if (events.timer) {
+      clearTimeout(events.timer);
+      events.timer = null;
+    }
+    var pending = events.pending || {};
+    Object.keys(pending).forEach(function (key) {
+      if (pending[key]) clearTimeout(pending[key]);
+    });
+    events.pending = {};
+    if (events.controller) {
+      var controller = events.controller;
+      events.controller = null;
+      try { controller.abort(); } catch (error) {}
+    }
+    if (events.reader) {
+      var reader = events.reader;
+      events.reader = null;
+      try { reader.cancel().catch(function () {}); } catch (error) {}
+    }
+    syncTrainingTimers();
   }
   function appendSummaryItem(container, label, value) {
     var block = makeElement('div', 'summary-item');
@@ -3634,12 +3806,20 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     stopTrainingSearchTimer();
     stopTrainingInterviewTimer();
   }
+  function syncTrainingTimers() {
+    if (state.activeTab !== 'training' || !state.events.active || state.events.connected) {
+      stopTrainingTimers();
+      return;
+    }
+    startTrainingSearchTimer();
+    startTrainingInterviewTimer();
+  }
   function startTrainingSearchTimer() {
-    if (state.activeTab !== 'training' || !state.training.searchId || state.training.searchTimer) return;
+    if (state.activeTab !== 'training' || !state.events.active || state.events.connected || !state.training.searchId || state.training.searchTimer) return;
     state.training.searchTimer = setInterval(function () { pollTrainingSearch(); }, TRAINING_POLL_MS);
   }
   function startTrainingInterviewTimer() {
-    if (state.activeTab !== 'training' || !state.training.sessionId || state.training.interviewTimer) return;
+    if (state.activeTab !== 'training' || !state.events.active || state.events.connected || !state.training.sessionId || state.training.interviewTimer) return;
     state.training.interviewTimer = setInterval(function () { pollTrainingInterview(); }, TRAINING_POLL_MS);
   }
   function setTrainingFeedbackActivity(text) {
@@ -4247,6 +4427,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       authCard.classList.add('hidden');
       signOutButton.classList.remove('hidden');
       body.classList.remove('hidden');
+      startEvents();
       showTab(state.activeTab || 'status');
     }).catch(function (error) {
       reportError(error);
@@ -4258,6 +4439,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   }
 
   function clearAuth() {
+    stopEvents();
     stopTrainingTimers();
     tokenInput.value = '';
     forgetStoredToken();
@@ -4579,6 +4761,7 @@ var TOOL_BODY_LIMITS = {
 };
 var MAX_CONVERSATION_MESSAGES = 100;
 var MAX_UPSTREAM_ERROR_CHARS = 1024;
+var EVENT_KEEPALIVE_MS = 15e3;
 var AGENT_SYSTEM_INSTRUCTION = "You are the assistant embedded in the owner's P2P Talent node dashboard. The user is the node owner. Use the P2P Talent MCP tools for node actions, and ask the owner to confirm before publishing the profile card, syncing portfolio files, sending messages, following peers, or connecting a Blind Peer.";
 var AGENT_SETUP_HINT = "Enable the agent API Server (for Hermes Agent: API_SERVER_ENABLED=true, API_SERVER_KEY) and configure agent.url, agent.model, agent.api_key or MCP_P2P_TALENT_AGENT_URL, MCP_P2P_TALENT_AGENT_MODEL, MCP_P2P_TALENT_AGENT_API_KEY.";
 var DashboardHttpError = class extends Error {
@@ -4619,6 +4802,123 @@ function stripDashboardSecrets(value) {
     return result;
   }
   return value;
+}
+function sanitizeDaemonEvent(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const event = value;
+  switch (event.type) {
+    case "inbox_message":
+      if (typeof event.id === "string" && typeof event.from_pubkey === "string") {
+        return { type: "inbox_message", id: event.id, from_pubkey: event.from_pubkey };
+      }
+      return null;
+    case "interview_message":
+      if (typeof event.session_id === "string") {
+        return { type: "interview_message", session_id: event.session_id };
+      }
+      return null;
+    case "consent_request":
+      if (typeof event.session_id === "string") {
+        return { type: "consent_request", session_id: event.session_id };
+      }
+      return null;
+    case "consent_recorded":
+      if (typeof event.session_id === "string" && typeof event.granted === "boolean") {
+        return { type: "consent_recorded", session_id: event.session_id, granted: event.granted };
+      }
+      return null;
+    case "search_candidate":
+      if (typeof event.search_id === "string" && typeof event.pubkey === "string") {
+        return { type: "search_candidate", search_id: event.search_id, pubkey: event.pubkey };
+      }
+      return null;
+    case "feed_item":
+      if (typeof event.pubkey === "string" && typeof event.path === "string") {
+        return { type: "feed_item", pubkey: event.pubkey, path: event.path };
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+async function handleEvents(req, res, context) {
+  if (!context.subscribeEvents) {
+    sendJson(res, 503, { error: "daemon unavailable", message: "daemon event source unavailable" });
+    return;
+  }
+  let streaming = false;
+  let cleaned = false;
+  let keepalive;
+  let unsubscribe;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    const wasStreaming = streaming;
+    streaming = false;
+    context.eventCleanups.delete(cleanup);
+    if (keepalive) {
+      clearInterval(keepalive);
+      keepalive = void 0;
+    }
+    req.off("aborted", cleanup);
+    res.off("close", cleanup);
+    res.off("error", cleanup);
+    if (unsubscribe) {
+      const stop2 = unsubscribe;
+      unsubscribe = void 0;
+      try {
+        stop2();
+      } catch {
+      }
+    }
+    if (wasStreaming && !res.writableEnded && !res.destroyed) {
+      try {
+        res.end();
+      } catch {
+      }
+    }
+  };
+  const onEvent = (event) => {
+    if (!streaming || cleaned || res.destroyed || res.writableEnded) return;
+    const safe = sanitizeDaemonEvent(event);
+    if (!safe) return;
+    res.write(`data: ${JSON.stringify(safe)}
+
+`);
+  };
+  req.once("aborted", cleanup);
+  res.once("close", cleanup);
+  res.on("error", cleanup);
+  let stop;
+  try {
+    stop = await context.subscribeEvents(onEvent);
+  } catch (error) {
+    cleanup();
+    sendJson(res, 503, { error: "daemon unavailable", message: errorMessage(error) });
+    return;
+  }
+  if (cleaned || res.destroyed) {
+    try {
+      stop();
+    } catch {
+    }
+    cleanup();
+    return;
+  }
+  unsubscribe = stop;
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store",
+    "x-accel-buffering": "no"
+  });
+  streaming = true;
+  res.write(": connected\n\n");
+  keepalive = setInterval(() => {
+    if (!streaming || cleaned || res.destroyed || res.writableEnded) return;
+    res.write(": keepalive\n\n");
+  }, context.eventsKeepaliveMs);
+  keepalive.unref?.();
+  context.eventCleanups.add(cleanup);
 }
 function isDaemonUnavailable(error) {
   if (error instanceof DaemonUnavailableError) return true;
@@ -4877,7 +5177,7 @@ async function handleAgentChat(req, res, context) {
   }
 }
 async function handleRequest(req, res, context) {
-  const { tokenStore, invoke, home, env } = context;
+  const { tokenStore, invoke, home, env, subscribeEvents, eventsKeepaliveMs, eventCleanups } = context;
   const method = req.method ?? "GET";
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const pathname = url.pathname;
@@ -4894,6 +5194,14 @@ async function handleRequest(req, res, context) {
   }
   if (!isAuthorized(req, tokenStore)) {
     sendJson(res, 401, { error: "unauthorized" });
+    return;
+  }
+  if (pathname === "/api/events") {
+    if (method !== "GET") {
+      sendJson(res, 405, { error: "method not allowed" });
+      return;
+    }
+    await handleEvents(req, res, { subscribeEvents, eventsKeepaliveMs, eventCleanups });
     return;
   }
   const respond = async (run) => {
@@ -5122,12 +5430,20 @@ async function startDashboardServer(options) {
     return stripDashboardSecrets(await options.dispatch(method, params));
   };
   const env = options.env ?? process.env;
+  const eventCleanups = /* @__PURE__ */ new Set();
+  const eventsKeepaliveMs = options.eventsKeepaliveMs ?? EVENT_KEEPALIVE_MS;
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res, { tokenStore, invoke, home: options.home, env }).catch(
-      (error) => {
-        sendJson(res, 500, { error: errorMessage(error) });
-      }
-    );
+    void handleRequest(req, res, {
+      tokenStore,
+      invoke,
+      home: options.home,
+      env,
+      subscribeEvents: options.subscribeEvents,
+      eventsKeepaliveMs,
+      eventCleanups
+    }).catch((error) => {
+      sendJson(res, 500, { error: errorMessage(error) });
+    });
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -5142,6 +5458,7 @@ async function startDashboardServer(options) {
     port: address.port,
     tokenPath: tokenStore.tokenPath,
     close: () => new Promise((resolve) => {
+      for (const cleanup of [...eventCleanups]) cleanup();
       server.close(() => resolve());
       server.closeAllConnections();
     })
@@ -6063,6 +6380,7 @@ var Daemon = class {
   blindSyncDirty = false;
   blindSyncTimer;
   blindSyncFailures = 0;
+  eventListeners = /* @__PURE__ */ new Set();
   peers = /* @__PURE__ */ new Map();
   pendingCardRequests = /* @__PURE__ */ new Map();
   pendingDriveKeyRequests = /* @__PURE__ */ new Map();
@@ -6118,7 +6436,13 @@ var Daemon = class {
         tokenStore: this.dashboardToken,
         host: dashboardConfig.host,
         port: dashboardConfig.port,
-        env: this.env
+        env: this.env,
+        subscribeEvents: (onEvent) => {
+          this.eventListeners.add(onEvent);
+          return () => {
+            this.eventListeners.delete(onEvent);
+          };
+        }
       });
       this.dashboardUrl = dashboardConfig.url ?? this.dashboard.url;
     } catch (error) {
@@ -6218,6 +6542,7 @@ var Daemon = class {
       });
       this.dashboard = void 0;
     }
+    this.eventListeners.clear();
     this.dashboardUrl = void 0;
     await this.rpc?.close();
     this.rpc = void 0;
@@ -6247,6 +6572,12 @@ var Daemon = class {
   }
   emitEvent(event) {
     this.rpc?.broadcast("event", event);
+    for (const listener of this.eventListeners) {
+      try {
+        listener(event);
+      } catch {
+      }
+    }
   }
   emitInboxStored(message) {
     this.emitEvent({
