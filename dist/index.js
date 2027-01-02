@@ -2,7 +2,7 @@ import { createRequire as __createRequire } from 'node:module';
 const require = __createRequire(import.meta.url);
 
 // src/version.ts
-var VERSION = true ? "0.1.15" : "0.0.0-dev";
+var VERSION = true ? "0.1.16" : "0.0.0-dev";
 
 // src/identifiers.ts
 var APP_NAME = "mcp-p2p-talent";
@@ -4352,6 +4352,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       <button type="button" class="tab" data-tab="search" role="tab" aria-selected="false">Search</button>
       <button type="button" class="tab" data-tab="feed" role="tab" aria-selected="false">Feed</button>
       <button type="button" class="tab" data-tab="interviews" role="tab" aria-selected="false">Interviews</button>
+      <button type="button" class="tab" data-tab="training" role="tab" aria-selected="false">Training</button>
       <button type="button" class="tab" data-tab="premium" role="tab" aria-selected="false">Premium</button>
       <button type="button" class="tab" data-tab="agent" role="tab" aria-selected="false">Agent</button>
     </nav>
@@ -4521,6 +4522,60 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
       </form>
     </section>
 
+    <section class="panel card hidden" data-panel="training">
+      <div class="panel-head">
+        <h2>Training</h2>
+        <div class="row-actions">
+          <button type="button" class="secondary" id="training-refresh">Refresh</button>
+          <button type="button" class="danger" id="training-finish">Finish training</button>
+        </div>
+      </div>
+      <div id="training-message" class="message hidden"></div>
+      <h3>[Sandbox / Demo] Profile readiness</h3>
+      <div id="training-profile" class="summary"></div>
+      <div id="training-no-profile" class="hidden">
+        <div class="message error">A published profile card is required for training. Publish one on the Profile tab first.</div>
+        <button type="button" class="secondary" id="training-open-profile">Open Profile</button>
+      </div>
+      <h3>Training setup</h3>
+      <form id="training-form" class="form-grid">
+        <label>Skills (comma separated) <input id="training-skills" type="text" placeholder="python, ai-agents"></label>
+        <label>Entity type
+          <select id="training-entity">
+            <option value="">any</option>
+            <option value="individual">individual</option>
+            <option value="organization">organization</option>
+          </select>
+        </label>
+        <div><button type="submit" id="training-start" disabled>Start training</button></div>
+        <div class="full muted" id="training-tags-hint">Demo agents only match the fixed demo tags: python, ai-agents, postgresql, p2p.</div>
+      </form>
+      <h3>[Sandbox / Demo] Search</h3>
+      <div id="training-search"></div>
+      <h3>[Sandbox / Demo] Demo candidates</h3>
+      <div id="training-candidates"></div>
+      <h3>[Sandbox / Demo] Interview</h3>
+      <div id="training-session"></div>
+      <div id="training-transcript" class="chat"></div>
+      <div class="agent-compose">
+        <textarea id="training-send-text" rows="3" placeholder="Message the [Sandbox / Demo] agent"></textarea>
+        <div class="row-actions">
+          <button type="button" id="training-send" disabled>Send message</button>
+          <button type="button" class="secondary" id="training-poll" disabled>Poll replies</button>
+        </div>
+      </div>
+      <div class="panel-head">
+        <h3>[Sandbox / Demo] Feedback</h3>
+        <div class="row-actions">
+          <button type="button" id="training-feedback-button">Get feedback</button>
+          <button type="button" class="danger" id="training-feedback-stop" disabled>Stop</button>
+        </div>
+      </div>
+      <div id="training-feedback-message" class="message hidden"></div>
+      <div id="training-feedback-activity" class="activity hidden"></div>
+      <div id="training-feedback" class="chat"></div>
+    </section>
+
     <section class="panel card hidden" data-panel="premium">
       <div class="panel-head">
         <h2>Premium</h2>
@@ -4558,6 +4613,9 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
 <script>
 (function () {
   var TOKEN_STORAGE_KEY = 'p2p-talent-dashboard-token';
+  var SANDBOX_LABEL = '[Sandbox / Demo]';
+  var TRAINING_POLL_MS = 2000;
+  var DEMO_TAGS = ['python', 'ai-agents', 'postgresql', 'p2p'];
   var tokenInput = document.getElementById('token');
   var authForm = document.getElementById('auth-form');
   var loadButton = document.getElementById('load');
@@ -4575,7 +4633,25 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     selectedSessionId: null,
     agentHistory: [],
     agentStreaming: false,
-    agentAbort: null
+    agentAbort: null,
+    training: {
+      profile: null,
+      prefilledSkills: '',
+      searchId: null,
+      stoppedSearchId: null,
+      candidates: [],
+      selectedCandidate: null,
+      sessionId: null,
+      session: null,
+      transcript: [],
+      feedback: '',
+      feedbackStreaming: false,
+      feedbackAbort: null,
+      searchTimer: null,
+      interviewTimer: null,
+      pollingSearch: false,
+      pollingInterview: false
+    }
   };
 
   function byId(id) { return document.getElementById(id); }
@@ -4589,6 +4665,11 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   function shorten(value) {
     if (typeof value !== 'string') return '';
     return value.length > 18 ? value.slice(0, 12) + '...' + value.slice(-4) : value;
+  }
+  function sandboxLabel(text) {
+    var value = text === undefined || text === null ? '' : String(text);
+    if (value.indexOf(SANDBOX_LABEL) !== -1) return value;
+    return SANDBOX_LABEL + (value ? ' ' + value : '');
   }
   function formatTime(value) {
     if (typeof value !== 'number') return String(value);
@@ -4711,10 +4792,12 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     search: loadSearch,
     feed: loadFeedTab,
     interviews: loadInterviews,
+    training: loadTraining,
     premium: loadPremium,
     agent: loadAgent
   };
   function showTab(name) {
+    if (name !== 'training') stopTrainingTimers();
     state.activeTab = name;
     var tabs = document.querySelectorAll('.tab');
     for (var i = 0; i < tabs.length; i++) {
@@ -5176,6 +5259,455 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     }
   }
 
+  function stopTrainingSearchTimer() {
+    if (state.training.searchTimer) {
+      clearInterval(state.training.searchTimer);
+      state.training.searchTimer = null;
+    }
+  }
+  function stopTrainingInterviewTimer() {
+    if (state.training.interviewTimer) {
+      clearInterval(state.training.interviewTimer);
+      state.training.interviewTimer = null;
+    }
+  }
+  function stopTrainingTimers() {
+    stopTrainingSearchTimer();
+    stopTrainingInterviewTimer();
+  }
+  function startTrainingSearchTimer() {
+    if (state.activeTab !== 'training' || !state.training.searchId || state.training.searchTimer) return;
+    state.training.searchTimer = setInterval(function () { pollTrainingSearch(); }, TRAINING_POLL_MS);
+  }
+  function startTrainingInterviewTimer() {
+    if (state.activeTab !== 'training' || !state.training.sessionId || state.training.interviewTimer) return;
+    state.training.interviewTimer = setInterval(function () { pollTrainingInterview(); }, TRAINING_POLL_MS);
+  }
+  function setTrainingFeedbackActivity(text) {
+    var el = byId('training-feedback-activity');
+    if (!text) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = text;
+    el.classList.remove('hidden');
+  }
+  function setTrainingFeedbackBusy(busy) {
+    byId('training-feedback-button').disabled = busy;
+    byId('training-feedback-stop').disabled = !busy;
+  }
+  function renderTrainingProfile() {
+    var container = byId('training-profile');
+    var notice = byId('training-no-profile');
+    var startButton = byId('training-start');
+    clearNode(container);
+    var card = state.training.profile && state.training.profile.card ? state.training.profile.card : null;
+    if (!card) {
+      notice.classList.remove('hidden');
+      startButton.disabled = true;
+      container.appendChild(emptyState('No published profile card yet.'));
+      return;
+    }
+    notice.classList.add('hidden');
+    startButton.disabled = false;
+    var profile = card.profile || {};
+    appendSummaryItem(container, 'Profile', profile.name || '-');
+    appendSummaryItem(container, 'Role', profile.role_or_focus || '-');
+    appendSummaryItem(container, 'Status', card.status || '-');
+    appendSummaryItem(container, 'Entity', card.entity_type || '-');
+    appendSummaryItem(container, 'Skills', (profile.skills || []).join(', ') || '-');
+    appendSummaryItem(container, 'Training readiness', 'published profile ready');
+  }
+  function renderTrainingSearch(status) {
+    var container = byId('training-search');
+    clearNode(container);
+    if (!state.training.searchId) {
+      if (state.training.stoppedSearchId) {
+        container.appendChild(makeElement('p', 'muted', sandboxLabel('Training search stopped: ' + state.training.stoppedSearchId)));
+      } else {
+        container.appendChild(emptyState('No active training search.'));
+      }
+      return;
+    }
+    var text = sandboxLabel('Training search active: ' + state.training.searchId);
+    if (status && status.counters && typeof status.counters.demo === 'number') {
+      text += ' - demo candidates: ' + status.counters.demo;
+    }
+    container.appendChild(makeElement('p', 'muted', text));
+  }
+  function renderTrainingCandidates() {
+    var container = byId('training-candidates');
+    clearNode(container);
+    var candidates = state.training.candidates || [];
+    if (!candidates.length) {
+      container.appendChild(emptyState(state.training.searchId
+        ? 'No [Sandbox / Demo] candidates yet. Demo agents only match: ' + DEMO_TAGS.join(', ') + '.'
+        : 'Start training to find [Sandbox / Demo] agents.'));
+      return;
+    }
+    candidates.forEach(function (candidate) {
+      var cardData = candidate.card || {};
+      var profile = cardData.profile || {};
+      var card = makeElement('div', 'candidate-card');
+      card.appendChild(makeElement('div', 'row-title', sandboxLabel((profile.name || 'Demo agent') + ' - ' + (profile.role_or_focus || ''))));
+      card.appendChild(makeElement('div', 'row-sub', 'Tier: ' + candidate.tier + ' - pubkey: ' + candidate.pubkey));
+      card.appendChild(makeElement('div', 'row-sub', 'Skills: ' + ((profile.skills || []).join(', ') || '-')));
+      if (profile.summary) card.appendChild(makeElement('p', 'profile-summary', profile.summary));
+      var actions = makeElement('div', 'row-actions');
+      var selected = state.training.selectedCandidate && state.training.selectedCandidate.pubkey === candidate.pubkey;
+      var openButton = makeElement('button', selected ? '' : 'secondary', selected ? 'Selected - open interview' : 'Open interview');
+      openButton.type = 'button';
+      openButton.addEventListener('click', function () { openTrainingInterview(candidate); });
+      actions.appendChild(openButton);
+      card.appendChild(actions);
+      container.appendChild(card);
+    });
+  }
+  function renderTrainingInterview() {
+    var sessionBox = byId('training-session');
+    var transcriptBox = byId('training-transcript');
+    clearNode(sessionBox);
+    clearNode(transcriptBox);
+    var activeSessionId = state.training.sessionId;
+    var session = state.training.session;
+    byId('training-send').disabled = !activeSessionId;
+    byId('training-poll').disabled = !activeSessionId;
+    if (!session && !activeSessionId) {
+      sessionBox.appendChild(emptyState('Select a [Sandbox / Demo] candidate to open an interview.'));
+      transcriptBox.appendChild(emptyState('No [Sandbox / Demo] transcript yet.'));
+      return;
+    }
+    var displaySession = session || { session_id: activeSessionId };
+    var stateText = displaySession.state ? ' - state: ' + displaySession.state : '';
+    sessionBox.appendChild(makeElement('p', 'muted', sandboxLabel('Interview session: ' + (activeSessionId || displaySession.session_id) + stateText)));
+    var entries = state.training.transcript || [];
+    if (!entries.length) {
+      transcriptBox.appendChild(emptyState('No [Sandbox / Demo] messages yet.'));
+      return;
+    }
+    entries.forEach(function (entry) {
+      var bubble = makeElement('div', 'chat-message ' + (entry.direction === 'in' ? 'assistant' : 'user'));
+      bubble.appendChild(makeElement('div', 'chat-role', entry.direction === 'in' ? 'Demo agent' : 'You'));
+      bubble.appendChild(makeElement('div', 'row-sub', formatTime(entry.ts * 1000)));
+      bubble.appendChild(makeElement('div', 'chat-text', sandboxLabel(entry.text)));
+      transcriptBox.appendChild(bubble);
+    });
+  }
+  function renderTrainingFeedback() {
+    var container = byId('training-feedback');
+    clearNode(container);
+    if (!state.training.feedback) {
+      container.appendChild(emptyState('No [Sandbox / Demo] feedback yet.'));
+      return;
+    }
+    var block = makeElement('div', 'chat-message assistant');
+    block.appendChild(makeElement('div', 'row-sub', sandboxLabel('Training feedback')));
+    block.appendChild(makeElement('div', 'chat-text', state.training.feedback));
+    container.appendChild(block);
+  }
+  async function loadTraining() {
+    try {
+      var profile = await api('/api/profile');
+      state.training.profile = profile;
+      var card = profile && profile.card ? profile.card : null;
+      if (card) {
+        var cardSkills = ((card.profile && card.profile.skills) || []).join(', ');
+        var skillsInput = byId('training-skills');
+        if (!skillsInput.value || skillsInput.value === state.training.prefilledSkills) skillsInput.value = cardSkills;
+        state.training.prefilledSkills = cardSkills;
+      }
+      renderTrainingProfile();
+      renderTrainingSearch();
+      renderTrainingCandidates();
+      renderTrainingInterview();
+      renderTrainingFeedback();
+      startTrainingSearchTimer();
+      startTrainingInterviewTimer();
+    } catch (error) {
+      reportError(error, 'training-message');
+    }
+  }
+  async function refreshTraining() {
+    await loadTraining();
+    if (state.training.searchId) await pollTrainingSearch();
+    if (state.training.sessionId) await pollTrainingInterview();
+  }
+  async function pollTrainingSearch() {
+    var searchId = state.training.searchId;
+    if (!searchId || state.training.pollingSearch) return;
+    state.training.pollingSearch = true;
+    try {
+      var status = await api('/api/search/' + encodeURIComponent(searchId));
+      if (state.training.searchId !== searchId) return;
+      var candidates = status && status.candidates ? status.candidates : [];
+      state.training.candidates = candidates.filter(function (candidate) { return candidate.tier === 'demo'; });
+      renderTrainingSearch(status);
+      renderTrainingCandidates();
+    } catch (error) {
+      if (state.training.searchId === searchId) {
+        stopTrainingSearchTimer();
+        reportError(error, 'training-message');
+      }
+    } finally {
+      state.training.pollingSearch = false;
+    }
+  }
+  async function refreshTrainingTranscript() {
+    var sessionId = state.training.sessionId;
+    if (!sessionId) return;
+    try {
+      var result = await api('/api/interviews/' + encodeURIComponent(sessionId) + '/transcript');
+      if (state.training.sessionId !== sessionId) return;
+      if (result && result.session) state.training.session = result.session;
+      state.training.transcript = result && result.messages ? result.messages : [];
+      renderTrainingInterview();
+    } catch (error) {
+      if (state.training.sessionId === sessionId) reportError(error, 'training-message');
+    }
+  }
+  async function pollTrainingInterview() {
+    var sessionId = state.training.sessionId;
+    if (!sessionId || state.training.pollingInterview) return;
+    state.training.pollingInterview = true;
+    try {
+      var result = await apiTool('interview_poll', { session_id: sessionId });
+      if (state.training.sessionId !== sessionId) return;
+      if (state.training.session) {
+        state.training.session.state = result.state;
+        state.training.session.consent = result.consent;
+      }
+      await refreshTrainingTranscript();
+    } catch (error) {
+      if (state.training.sessionId === sessionId) {
+        stopTrainingInterviewTimer();
+        reportError(error, 'training-message');
+      }
+    } finally {
+      state.training.pollingInterview = false;
+    }
+  }
+  function resetTrainingRunState() {
+    stopTrainingTimers();
+    if (state.training.feedbackAbort) {
+      try { state.training.feedbackAbort.abort(); } catch (error) {}
+    }
+    state.training.feedbackAbort = null;
+    state.training.feedbackStreaming = false;
+    state.training.searchId = null;
+    state.training.stoppedSearchId = null;
+    state.training.candidates = [];
+    state.training.selectedCandidate = null;
+    state.training.sessionId = null;
+    state.training.session = null;
+    state.training.transcript = [];
+    state.training.feedback = '';
+    setTrainingFeedbackBusy(false);
+    setTrainingFeedbackActivity('');
+    renderTrainingSearch();
+    renderTrainingCandidates();
+    renderTrainingInterview();
+    renderTrainingFeedback();
+  }
+  async function startTrainingRun() {
+    setMessage('training-message', '', 'info');
+    var card = state.training.profile && state.training.profile.card ? state.training.profile.card : null;
+    if (!card) {
+      renderTrainingProfile();
+      setMessage('training-message', 'A published profile card is required before starting training.', 'error');
+      return;
+    }
+    var skills = byId('training-skills').value.split(',').map(function (item) { return item.trim(); }).filter(function (item) { return item.length > 0; });
+    if (!skills.length) {
+      setMessage('training-message', 'Enter at least one skill.', 'error');
+      return;
+    }
+    var startButton = byId('training-start');
+    startButton.disabled = true;
+    try {
+      if (state.training.searchId) {
+        var previousId = state.training.searchId;
+        await apiTool('search_stop', { search_id: previousId });
+        setMessage('training-message', 'Stopped previous training search: ' + previousId, 'success');
+      }
+      resetTrainingRunState();
+      var params = { skills: skills, include_demo: true };
+      var entity = byId('training-entity').value;
+      if (entity) params.entity_type = entity;
+      var session = await apiTool('search_start', params);
+      state.training.searchId = session.search_id;
+      setMessage('training-message', sandboxLabel('Training search started: ' + session.search_id), 'success');
+      renderTrainingSearch();
+      startTrainingSearchTimer();
+      await pollTrainingSearch();
+    } catch (error) {
+      reportError(error, 'training-message');
+    } finally {
+      startButton.disabled = !(state.training.profile && state.training.profile.card);
+    }
+  }
+  async function finishTraining() {
+    setMessage('training-message', '', 'info');
+    stopTrainingTimers();
+    var searchId = state.training.searchId;
+    if (!searchId) {
+      setMessage('training-message', 'No active training search to finish.', 'info');
+      return;
+    }
+    try {
+      await apiTool('search_stop', { search_id: searchId });
+      state.training.searchId = null;
+      state.training.stoppedSearchId = searchId;
+      state.training.sessionId = null;
+      renderTrainingSearch();
+      renderTrainingInterview();
+      setMessage('training-message', sandboxLabel('Training finished. Search stopped: ' + searchId), 'success');
+    } catch (error) {
+      if (!error || error.status !== 401) {
+        startTrainingSearchTimer();
+        startTrainingInterviewTimer();
+      }
+      reportError(error, 'training-message');
+    }
+  }
+  async function openTrainingInterview(candidate) {
+    setMessage('training-message', '', 'info');
+    stopTrainingInterviewTimer();
+    state.training.selectedCandidate = candidate;
+    state.training.sessionId = null;
+    state.training.session = null;
+    state.training.transcript = [];
+    renderTrainingCandidates();
+    renderTrainingInterview();
+    try {
+      var opened = await apiTool('interview_open', { target_pubkey: candidate.pubkey });
+      state.training.sessionId = opened.session_id;
+      state.training.session = opened;
+      setMessage('training-message', sandboxLabel('Interview opened: ' + opened.session_id + ' - state: ' + opened.state), 'success');
+      renderTrainingInterview();
+      startTrainingInterviewTimer();
+      await pollTrainingInterview();
+    } catch (error) {
+      reportError(error, 'training-message');
+    }
+  }
+  async function sendTrainingMessage() {
+    setMessage('training-message', '', 'info');
+    var sessionId = state.training.sessionId;
+    if (!sessionId) {
+      setMessage('training-message', 'Open a [Sandbox / Demo] interview before sending a message.', 'error');
+      return;
+    }
+    var text = byId('training-send-text').value;
+    if (!text.trim()) {
+      setMessage('training-message', 'Enter a message for the [Sandbox / Demo] agent.', 'error');
+      return;
+    }
+    try {
+      var result = await apiTool('interview_send', { session_id: sessionId, message: text });
+      byId('training-send-text').value = '';
+      setMessage('training-message', sandboxLabel('Sent: state=' + result.state + ' delivered=' + result.delivered + ' redacted=' + result.redacted), 'success');
+      await refreshTrainingTranscript();
+      await pollTrainingInterview();
+    } catch (error) {
+      reportError(error, 'training-message');
+    }
+  }
+  function buildTrainingFeedbackPrompt() {
+    var profile = state.training.profile || {};
+    var card = profile.card || {};
+    var cardProfile = card.profile || {};
+    var candidate = state.training.selectedCandidate;
+    var candidateProfile = candidate && candidate.card && candidate.card.profile ? candidate.card.profile : {};
+    var session = state.training.session || {};
+    var lines = [];
+    lines.push('Review my [Sandbox / Demo] training run for my P2P Talent profile. Demo agents are not real participants.');
+    lines.push('');
+    lines.push('## Profile card');
+    lines.push('Name: ' + (cardProfile.name || '-'));
+    lines.push('Role or focus: ' + (cardProfile.role_or_focus || '-'));
+    lines.push('Summary: ' + (cardProfile.summary || '-'));
+    lines.push('Skills: ' + ((cardProfile.skills || []).join(', ') || '-'));
+    lines.push('Entity type: ' + (card.entity_type || '-'));
+    lines.push('Status: ' + (card.status || '-'));
+    var files = profile.files || [];
+    if (files.length) lines.push('Portfolio files: ' + files.map(function (file) { return file.path; }).join(', '));
+    lines.push('');
+    lines.push('## Selected demo candidate');
+    if (candidate) {
+      lines.push(sandboxLabel((candidateProfile.name || 'Demo agent') + ' - ' + (candidateProfile.role_or_focus || '-')));
+      lines.push('Pubkey: ' + candidate.pubkey);
+      lines.push('Skills: ' + ((candidateProfile.skills || []).join(', ') || '-'));
+    } else {
+      lines.push('None selected.');
+    }
+    lines.push('');
+    lines.push('## Training transcript');
+    if (state.training.sessionId || session.session_id) {
+      lines.push(sandboxLabel('Session: ' + (state.training.sessionId || session.session_id) + (session.state ? ' - state: ' + session.state : '')));
+    }
+    var transcript = state.training.transcript || [];
+    if (!transcript.length) {
+      lines.push('No messages yet.');
+    } else {
+      transcript.forEach(function (entry) {
+        lines.push(sandboxLabel((entry.direction === 'in' ? 'Demo agent' : 'Owner') + ': ' + entry.text));
+      });
+    }
+    lines.push('');
+    lines.push('Return a structured report with these sections:');
+    lines.push('## Sandbox Run');
+    lines.push('## Transcript');
+    lines.push('## Feedback');
+    lines.push('## Next Steps');
+    lines.push('');
+    lines.push('Mark every sandbox item with [Sandbox / Demo]. Focus on clarity of positioning, portfolio evidence, skill-tag coverage, and interview answers. Demo agents are not real participants, employers, or candidates.');
+    return lines.join('\n');
+  }
+  async function getTrainingFeedback() {
+    var card = state.training.profile && state.training.profile.card ? state.training.profile.card : null;
+    if (!card) {
+      setMessage('training-message', 'Publish a profile card before requesting feedback.', 'error');
+      return;
+    }
+    if (state.training.feedbackStreaming) return;
+    state.training.feedbackStreaming = true;
+    state.training.feedback = '';
+    state.training.feedbackAbort = null;
+    setMessage('training-feedback-message', '', 'info');
+    setTrainingFeedbackActivity('');
+    setTrainingFeedbackBusy(true);
+    renderTrainingFeedback();
+    try {
+      var resultText = await streamAgent([{ role: 'user', content: buildTrainingFeedbackPrompt() }], function (fullText) {
+        state.training.feedback = fullText;
+        renderTrainingFeedback();
+      }, {
+        onController: function (controller) { state.training.feedbackAbort = controller; },
+        onActivity: setTrainingFeedbackActivity
+      });
+      var finalText = resultText || state.training.feedback || '';
+      if (finalText) {
+        state.training.feedback = finalText;
+        renderTrainingFeedback();
+      } else {
+        setMessage('training-feedback-message', 'The agent returned an empty reply.', 'error');
+      }
+    } catch (error) {
+      if (error && error.name === 'AbortError') {
+        setMessage('training-feedback-message', 'Feedback stopped.', 'info');
+        renderTrainingFeedback();
+      } else {
+        reportError(error, 'training-feedback-message');
+      }
+    } finally {
+      state.training.feedbackStreaming = false;
+      state.training.feedbackAbort = null;
+      setTrainingFeedbackActivity('');
+      setTrainingFeedbackBusy(false);
+    }
+  }
+
   async function loadPremium() {
     clearNode(byId('premium-status'));
     try {
@@ -5228,10 +5760,14 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
     }
     renderAgentHistory();
   }
-  async function streamAgent(history, onText) {
+  async function streamAgent(history, onText, hooks) {
+    onText = onText || function () {};
+    hooks = hooks || {};
     var controller = new AbortController();
-    state.agentAbort = controller;
-    setAgentBusy(true);
+    if (hooks.onController) hooks.onController(controller);
+    else state.agentAbort = controller;
+    if (!hooks.onActivity) setAgentBusy(true);
+    var reportActivity = hooks.onActivity || setAgentActivity;
     var fullText = '';
     var buffer = '';
     var reader = null;
@@ -5266,7 +5802,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
         else if (parsed && typeof parsed.name === 'string') label = parsed.name;
         else label = JSON.stringify(parsed);
         if (label.length > 240) label = label.slice(0, 240) + '...';
-        setAgentActivity('Tool activity: ' + label);
+        reportActivity('Tool activity: ' + label);
       }
     }
     try {
@@ -5363,6 +5899,7 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   }
 
   function clearAuth() {
+    stopTrainingTimers();
     tokenInput.value = '';
     forgetStoredToken();
     body.classList.add('hidden');
@@ -5570,6 +6107,20 @@ var DASHBOARD_HTML = String.raw`<!doctype html>
   });
   byId('interview-grant').addEventListener('click', function () { recordInterviewConsent(true); });
   byId('interview-deny').addEventListener('click', function () { recordInterviewConsent(false); });
+
+  byId('training-refresh').addEventListener('click', function () { refreshTraining(); });
+  byId('training-finish').addEventListener('click', function () { finishTraining(); });
+  byId('training-open-profile').addEventListener('click', function () { showTab('profile'); });
+  byId('training-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    await startTrainingRun();
+  });
+  byId('training-send').addEventListener('click', function () { sendTrainingMessage(); });
+  byId('training-poll').addEventListener('click', function () { pollTrainingInterview(); });
+  byId('training-feedback-button').addEventListener('click', function () { getTrainingFeedback(); });
+  byId('training-feedback-stop').addEventListener('click', function () {
+    if (state.training.feedbackAbort) state.training.feedbackAbort.abort();
+  });
 
   byId('premium-form').addEventListener('submit', async function (event) {
     event.preventDefault();

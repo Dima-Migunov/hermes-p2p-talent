@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "mcp-p2p-talent",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "P2P Talent network client daemon, MCP bridge, CLI and portable Agent Plugins v1 skills",
   "license": "UNLICENSED",
   "repository": "https://github.com/Dima-Migunov/mcp-p2p-talent.git",
